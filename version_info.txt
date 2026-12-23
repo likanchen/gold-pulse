@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 9, 0, 0),
-    prodvers=(1, 9, 0, 0),
+    filevers=(1, 9, 1, 0),
+    prodvers=(1, 9, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct("CompanyName", "GoldPulse"),
             StringStruct("FileDescription", "金脉 GoldPulse · AU9999 金价桌面悬浮窗"),
-            StringStruct("FileVersion", "1.9.0"),
+            StringStruct("FileVersion", "1.9.1"),
             StringStruct("InternalName", "GoldPulse"),
             StringStruct("LegalCopyright", "Copyright (c) 2026 GoldPulse"),
             StringStruct("OriginalFilename", "GoldPulse.exe"),
             StringStruct("ProductName", "金脉 GoldPulse"),
-            StringStruct("ProductVersion", "1.9.0")
+            StringStruct("ProductVersion", "1.9.1")
           ]
         )
       ]

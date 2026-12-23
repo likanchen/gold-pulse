@@ -634,6 +634,58 @@ class SettingsTests(unittest.TestCase):
             self.assertTrue(store.save(Settings(auto_check_updates=False)))
             self.assertFalse(store.load().auto_check_updates)
 
+    def test_display_mode_and_minimal_alpha_sanitized_and_migrated(self):
+        defaults = Settings.from_dict({})
+        self.assertEqual(defaults.display_mode, "full")
+        self.assertEqual(defaults.background_alpha, 0.82)
+        self.assertEqual(defaults.minimal_alpha, 0.0)
+
+        # 旧版用 background_alpha=0.0 表示“全透明 · 仅保留数字和折线”，迁移为精简模式。
+        legacy = Settings.from_dict({"background_alpha": 0.0})
+        self.assertEqual(legacy.display_mode, "minimal")
+        self.assertEqual(legacy.minimal_alpha, 0.0)
+        self.assertEqual(legacy.background_alpha, 0.82)
+
+        explicit = Settings.from_dict(
+            {
+                "display_mode": "minimal",
+                "minimal_alpha": 0.43,
+                "background_alpha": 0.92,
+            }
+        )
+        self.assertEqual(explicit.display_mode, "minimal")
+        self.assertEqual(explicit.minimal_alpha, 0.4)
+        self.assertEqual(explicit.background_alpha, 0.92)
+
+        full_zero = Settings.from_dict(
+            {"display_mode": "full", "background_alpha": 0.0, "minimal_alpha": 0.6}
+        )
+        self.assertEqual(full_zero.display_mode, "full")
+        self.assertEqual(full_zero.background_alpha, 0.82)
+        self.assertEqual(full_zero.minimal_alpha, 0.6)
+
+        for bad in ("weird", 123, None):
+            inferred = Settings.from_dict(
+                {"display_mode": bad, "background_alpha": 0.0}
+            )
+            self.assertEqual(inferred.display_mode, "minimal")
+        for bad in (None, "x", True, float("nan"), float("inf"), -1, 5):
+            clamped = Settings.from_dict({"minimal_alpha": bad})
+            self.assertIn(clamped.minimal_alpha, (0.0, 0.2, 0.4, 0.6))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp))
+            settings = Settings(
+                display_mode="minimal",
+                background_alpha=0.92,
+                minimal_alpha=0.4,
+            )
+            self.assertTrue(store.save(settings))
+            loaded = store.load()
+            self.assertEqual(loaded.display_mode, "minimal")
+            self.assertEqual(loaded.background_alpha, 0.92)
+            self.assertEqual(loaded.minimal_alpha, 0.4)
+
 
 class FeedAndFallbackTests(unittest.TestCase):
     def setUp(self):

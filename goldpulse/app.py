@@ -77,7 +77,11 @@ from .reference import (
 )
 from .settings import (
     ALLOWED_ALPHAS,
+    ALLOWED_DISPLAY_MODES,
     ALLOWED_INTERVALS,
+    DISPLAY_MODE_FULL,
+    DISPLAY_MODE_MINIMAL,
+    MINIMAL_ALPHAS,
     Settings,
     SettingsStore,
     _atomic_write_text,
@@ -118,12 +122,23 @@ STATE_LABELS = {
     "estimate": "参考估算",
 }
 
+DISPLAY_MODE_LABELS = {
+    DISPLAY_MODE_FULL: "完整卡片",
+    DISPLAY_MODE_MINIMAL: "仅保留数字和折线",
+}
+
 ALPHA_LABELS = {
     0.70: "清透 70%",
     0.82: "均衡 82%（推荐）",
     0.92: "沉稳 92%",
     1.00: "不透明 100%",
-    0.00: "全透明 · 仅保留数字与折线",
+}
+
+MINIMAL_ALPHA_LABELS = {
+    0.00: "全透明 0%",
+    0.20: "淡底 20%",
+    0.40: "半透 40%",
+    0.60: "沉稳 60%",
 }
 
 # 休市/周末轮询放慢（秒），避免无意义刷新；交易恢复或手动刷新立即恢复。
@@ -166,7 +181,7 @@ AU9999 恢复报价后自动切回。国内溢价在日盘/夜盘分别统计，
 长假期间可在“参考设置 → 长假图表用近期估算”切换独立近期视图（只显示最近 6 小时）。
 行情延迟估算按真实时间画在对应交易时段。国际金与汇率以新浪为主源，失败时依次切换
 gold-api + 东方财富 USDCNH / 腾讯实时 USD/CNY / open.er-api（前两者为实时备用，最后为日频兜底），
-备用源时价格旁显示“估算·备用”，全透明模式也画明白胶囊，悬停可看两个报价时间与年龄。
+备用源时价格旁显示“估算·备用”，精简模式也画明白胶囊，悬停可看两个报价时间与年龄。
 右键菜单 →“参考设置 → 参考品种”可选通用/工行/浙商；
 该价格不接入银行私有报价，
 银行实际买卖价以银行页面为准；日内估算不单独叠加利率项。</p>
@@ -174,12 +189,14 @@ gold-api + 东方财富 USDCNH / 腾讯实时 USD/CNY / open.er-api（前两者�
 按当前展示价格（AU9999 现价或参考估算价）判断，触发后托盘通知（点击通知显示悬浮窗）并记录最近触发历史。
 未开启“重复提醒”时目标触发一次后清除；重复提醒需要回落/反向重新布防（百分比以触发价为新基准）。
 支持静音通知、暂停提醒检查；暂停时不再检查也不保持快速轮询。提醒与历史保存在 settings.json，重启后继续有效。</p>
-<p><b>全透明模式</b>　右键菜单 →“背景不透明度”→“全透明 · 仅保留数字与折线”，
-会隐藏卡片底色、标题和坐标轴，只留下最新价、涨跌、最高/最低与分时线；
-界面约为 300×126 像素，比完整卡片更小；卡片缩放到 85% 以下时会隐藏 00:00 与右端 20:00 次要刻度；
-估算徽标在全透明模式下也绘制胶囊并在报价陈旧时变为警示色。
-拖动和右键菜单仍然可用，再次右键即可切回带底色的卡片。</p>
-<p><b>贴边与诊断</b>　拖动到屏幕边缘 8 像素内会吸附；切换全透明/卡片模式或缩放时，原来贴住的右/下/左/上边会保持贴边。
+<p><b>显示模式与背景透明度</b>　右键菜单 →“显示模式”可选“完整卡片”或“仅保留数字和折线”。
+完整卡片模式在“背景不透明度”中选择清透 70% / 均衡 82% / 沉稳 92% / 不透明 100%；
+仅保留数字和折线模式隐藏标题、页脚、坐标轴和卡片阴影，只保留最新价、涨跌、最高/最低与分时线，窗口约 300×126 像素，
+并在“精简背景透明度”中选择全透明 0%（默认）/ 淡底 20% / 半透 40% / 沉稳 60%（背景绘制为圆角半透明面板）。
+两种模式分别保存自己的背景透明度、互不影响，菜单只显示当前模式对应的透明度选项；
+卡片缩放到 85% 以下时会隐藏 00:00 与右端 20:00 次要刻度；估算徽标在精简模式下也绘制胶囊并在报价陈旧时变为警示色。
+拖动和右键菜单仍然可用，切回“完整卡片”即可恢复带标题和页脚的完整布局。</p>
+<p><b>贴边与诊断</b>　拖动到屏幕边缘 8 像素内会吸附；切换显示模式或缩放时，原来贴住的右/下/左/上边会保持贴边。
 “数据说明”显示当前数据源状态、上次成功时间、日历覆盖年份和参考参数来源，并带“复制诊断信息”按钮（菜单也有“复制诊断信息”）。</p>
 <p style="color:#98A39E;">行情数据来源于公开接口，可能存在延迟或中断，仅供信息参考，
 不构成任何投资或交易建议。</p>
@@ -483,15 +500,27 @@ class GoldPulseController(QObject):
             self.interval_actions[seconds] = action
         self.interval_group.triggered.connect(self._on_interval_triggered)
 
+        self.display_menu = self.menu.addMenu("显示模式")
+        self._style_menu(self.display_menu)
+        self.display_group = QActionGroup(self)
+        self.display_group.setExclusive(True)
+        self.display_actions: dict[str, QAction] = {}
+        for mode in ALLOWED_DISPLAY_MODES:
+            action = QAction(DISPLAY_MODE_LABELS[mode], self.display_menu)
+            action.setCheckable(True)
+            action.setData(mode)
+            self.display_group.addAction(action)
+            self.display_menu.addAction(action)
+            self.display_actions[mode] = action
+        self.display_group.triggered.connect(self._on_display_mode_triggered)
+
         self.alpha_menu = self.menu.addMenu("背景不透明度")
         self._style_menu(self.alpha_menu)
         self.alpha_group = QActionGroup(self)
         self.alpha_group.setExclusive(True)
         self.alpha_actions: dict[float, QAction] = {}
-        # 常规不透明度在前，全透明选项放在分隔线之后。
-        for alpha in (0.70, 0.82, 0.92, 1.00, 0.00):
-            if alpha == 0.0:
-                self.alpha_menu.addSeparator()
+        # 仅“完整卡片”模式显示：卡片背景不透明度。
+        for alpha in ALLOWED_ALPHAS:
             action = QAction(ALPHA_LABELS[alpha], self.alpha_menu)
             action.setCheckable(True)
             action.setData(alpha)
@@ -499,6 +528,21 @@ class GoldPulseController(QObject):
             self.alpha_menu.addAction(action)
             self.alpha_actions[alpha] = action
         self.alpha_group.triggered.connect(self._on_alpha_triggered)
+
+        self.minimal_alpha_menu = self.menu.addMenu("精简背景透明度")
+        self._style_menu(self.minimal_alpha_menu)
+        self.minimal_alpha_group = QActionGroup(self)
+        self.minimal_alpha_group.setExclusive(True)
+        self.minimal_alpha_actions: dict[float, QAction] = {}
+        # 仅“仅保留数字和折线”模式显示：精简背景可选全透明或淡底/半透/沉稳。
+        for alpha in MINIMAL_ALPHAS:
+            action = QAction(MINIMAL_ALPHA_LABELS[alpha], self.minimal_alpha_menu)
+            action.setCheckable(True)
+            action.setData(alpha)
+            self.minimal_alpha_group.addAction(action)
+            self.minimal_alpha_menu.addAction(action)
+            self.minimal_alpha_actions[alpha] = action
+        self.minimal_alpha_group.triggered.connect(self._on_minimal_alpha_triggered)
         self.menu.addSeparator()
 
         self.update_menu = self.menu.addMenu("更新")
@@ -563,6 +607,8 @@ class GoldPulseController(QObject):
         # 并把每个选项显式设为“选中/未选中”。
         self.interval_group.blockSignals(True)
         self.alpha_group.blockSignals(True)
+        self.minimal_alpha_group.blockSignals(True)
+        self.display_group.blockSignals(True)
         self.reference_product_group.blockSignals(True)
         try:
             if autostart_supported():
@@ -575,6 +621,13 @@ class GoldPulseController(QObject):
                 action.setChecked(seconds == self.settings.refresh_seconds)
             for alpha, action in self.alpha_actions.items():
                 action.setChecked(abs(alpha - self.settings.background_alpha) < 1e-9)
+            for alpha, action in self.minimal_alpha_actions.items():
+                action.setChecked(abs(alpha - self.settings.minimal_alpha) < 1e-9)
+            for mode, action in self.display_actions.items():
+                action.setChecked(mode == self.settings.display_mode)
+            full_mode = self.settings.display_mode == DISPLAY_MODE_FULL
+            self.alpha_menu.menuAction().setVisible(full_mode)
+            self.minimal_alpha_menu.menuAction().setVisible(not full_mode)
             product_key = (
                 self.settings.reference_product
                 if self.settings.reference_product in self.reference_product_actions
@@ -631,6 +684,8 @@ class GoldPulseController(QObject):
         finally:
             self.interval_group.blockSignals(False)
             self.alpha_group.blockSignals(False)
+            self.minimal_alpha_group.blockSignals(False)
+            self.display_group.blockSignals(False)
             self.reference_product_group.blockSignals(False)
 
     def _show_menu_at(self, global_pos: QPoint) -> None:
@@ -1375,7 +1430,34 @@ class GoldPulseController(QObject):
         except (TypeError, ValueError):
             return
         self.settings.background_alpha = alpha
-        self._apply_alpha_mode(alpha)
+        if self.settings.display_mode == DISPLAY_MODE_FULL:
+            self._apply_display_mode()
+        self._save_settings()
+        self._sync_menu_checks()
+
+    def _on_display_mode_triggered(self, action: QAction) -> None:
+        mode = str(action.data() or "")
+        if mode not in ALLOWED_DISPLAY_MODES:
+            return
+        self.settings.display_mode = mode
+        self._apply_display_mode()
+        self._save_settings()
+        self._sync_menu_checks()
+        log.info(
+            "显示模式切换: %s (完整背景=%.2f, 精简背景=%.2f)",
+            mode,
+            self.settings.background_alpha,
+            self.settings.minimal_alpha,
+        )
+
+    def _on_minimal_alpha_triggered(self, action: QAction) -> None:
+        try:
+            alpha = min(MINIMAL_ALPHAS, key=lambda a: abs(a - float(action.data())))
+        except (TypeError, ValueError):
+            return
+        self.settings.minimal_alpha = alpha
+        if self.settings.display_mode == DISPLAY_MODE_MINIMAL:
+            self._apply_display_mode()
         self._save_settings()
         self._sync_menu_checks()
 
@@ -1420,7 +1502,10 @@ class GoldPulseController(QObject):
             "金脉 GoldPulse 诊断信息",
             f"时间：{now.strftime('%Y-%m-%d %H:%M:%S %z')}",
             f"版本：{__version__} · Python {sys.version.split()[0]}",
-            f"界面：状态={self._state}；全透明={self.window._ghost}；尺寸={self.window.width()}x{self.window.height()}；缩放={self.window._ui_scale:.2f}；位置=({self.window.x()},{self.window.y()})",
+            f"界面：状态={self._state}；显示模式={DISPLAY_MODE_LABELS.get(self.settings.display_mode, self.settings.display_mode)}"
+            f"；完整背景={self.settings.background_alpha:.2f}；精简背景={self.settings.minimal_alpha:.2f}"
+            f"；精简布局={self.window._ghost}；尺寸={self.window.width()}x{self.window.height()}"
+            f"；缩放={self.window._ui_scale:.2f}；位置=({self.window.x()},{self.window.y()})",
             f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}",
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；错误={status['error'] or '无'}",
@@ -2176,19 +2261,17 @@ class GoldPulseController(QObject):
         self._save_settings()
 
     def _apply_initial_state(self) -> None:
-        self._apply_alpha_mode(self.settings.background_alpha)
+        self._apply_display_mode()
         self.window.card.set_refresh_seconds(self.settings.refresh_seconds)
 
-    def _apply_alpha_mode(self, alpha: float) -> None:
-        """alpha=0 表示“全透明 · 仅保留数字与折线”，其余为卡片底色透明度。"""
+    def _apply_display_mode(self) -> None:
+        """应用显示模式，并套用该模式自己的背景透明度。"""
 
-        ghost = alpha <= 1e-9
-        if ghost:
-            self.window.set_ghost_mode(True)
-            self.window.card.set_alpha(0.0)
-        else:
-            self.window.card.set_alpha(alpha)
-            self.window.set_ghost_mode(False)
+        minimal = self.settings.display_mode == DISPLAY_MODE_MINIMAL
+        self.window.set_ghost_mode(minimal)
+        self.window.card.set_alpha(
+            self.settings.minimal_alpha if minimal else self.settings.background_alpha
+        )
 
     def _maybe_save_cache(self, snapshot: Snapshot) -> None:
         key = (snapshot.quote_time, round(snapshot.price, 2), len(snapshot.points))
@@ -2360,26 +2443,60 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         def checked_alphas() -> list[float]:
             return [value for value, action in controller.alpha_actions.items() if action.isChecked()]
 
+        def checked_minimal_alphas() -> list[float]:
+            return [
+                value
+                for value, action in controller.minimal_alpha_actions.items()
+                if action.isChecked()
+            ]
+
+        def checked_display_modes() -> list[str]:
+            return [
+                value
+                for value, action in controller.display_actions.items()
+                if action.isChecked()
+            ]
+
+        assert checked_display_modes() == ["full"], f"初始显示模式异常: {checked_display_modes()}"
         assert checked_alphas() == [0.82], f"初始勾选异常: {checked_alphas()}"
+        assert checked_minimal_alphas() == [0.0], "精简背景初始勾选异常"
+        assert controller.alpha_menu.menuAction().isVisible(), "完整卡片背景菜单未显示"
+        assert not controller.minimal_alpha_menu.menuAction().isVisible(), "完整卡片模式却显示精简背景菜单"
         for target in (0.70, 1.00, 0.92, 0.82):
             controller.alpha_actions[target].trigger()
             app.processEvents()
             assert checked_alphas() == [target], f"不透明度互斥失败 target={target} got={checked_alphas()}"
 
-        controller.alpha_actions[0.0].trigger()
+        controller.display_actions["minimal"].trigger()
         app.processEvents()
-        assert checked_alphas() == [0.0], "全透明选项未唯一勾选"
-        assert card._ghost and controller.window._ghost, "未进入全透明模式"
-        assert (controller.window.width(), controller.window.height()) == (GHOST_W, GHOST_H), "全透明尺寸不符"
+        assert checked_display_modes() == ["minimal"], "精简模式未唯一勾选"
+        assert checked_alphas() == [0.82], "切换精简模式不应改动完整卡片透明度"
+        assert checked_minimal_alphas() == [0.0], "精简模式默认应为全透明背景"
+        assert controller.alpha_menu.menuAction().isVisible() is False, "精简模式仍显示完整卡片背景菜单"
+        assert controller.minimal_alpha_menu.menuAction().isVisible(), "精简模式未显示精简背景菜单"
+        assert card._ghost and controller.window._ghost, "未进入精简模式"
+        assert card._alpha == 0.0, "精简模式默认背景应为全透明"
+        assert (controller.window.width(), controller.window.height()) == (GHOST_W, GHOST_H), "精简模式尺寸不符"
         assert card.header_widget.isHidden() and card.footer_widget.isHidden(), "标题/页脚未隐藏"
-        assert card.chart.geometry().bottom() == GHOST_H - 4, "全透明折线布局不符"
-        assert card.price_display._price == snap.price, "切换全透明后价格丢失"
-        assert not controller.window.grab().isNull(), "全透明模式渲染失败"
+        assert card.chart.geometry().bottom() == GHOST_H - 4, "精简折线布局不符"
+        assert card.price_display._price == snap.price, "切换精简模式后价格丢失"
+        assert not controller.window.grab().isNull(), "精简透明模式渲染失败"
 
-        controller.alpha_actions[0.70].trigger()
+        controller.minimal_alpha_actions[0.40].trigger()
         app.processEvents()
-        assert checked_alphas() == [0.70], "切回卡片勾选异常"
-        assert not card._ghost, "未退出全透明模式"
+        assert controller.settings.minimal_alpha == 0.40 and card._alpha == 0.40, "精简背景透明度未应用"
+        assert controller.settings.background_alpha == 0.82, "精简背景透明度不应影响完整卡片"
+        assert (controller.window.width(), controller.window.height()) == (GHOST_W, GHOST_H), "精简带底尺寸不符"
+        assert card.header_widget.isHidden() and card.footer_widget.isHidden(), "精简带底不应恢复标题/页脚"
+        assert not controller.window.grab().isNull(), "精简带底模式渲染失败"
+
+        controller.display_actions["full"].trigger()
+        app.processEvents()
+        assert checked_display_modes() == ["full"], "切回完整卡片模式失败"
+        assert checked_alphas() == [0.82], "切回卡片勾选异常"
+        assert checked_minimal_alphas() == [0.40], "精简背景勾选未保留"
+        assert card._alpha == 0.82, "完整卡片背景透明度未恢复"
+        assert not card._ghost, "未退出精简模式"
         assert (controller.window.width(), controller.window.height()) == (WINDOW_W, WINDOW_H), "卡片尺寸不符"
         assert card.price_display._price == snap.price, "切回卡片后价格丢失"
         assert not controller.window.grab().isNull(), "卡片模式渲染失败"
@@ -2399,7 +2516,7 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert controller.window._ui_scale == 1.0, "恢复默认大小失败"
         assert (controller.window.width(), controller.window.height()) == (WINDOW_W, WINDOW_H), "恢复默认尺寸不符"
 
-        # 休市估算视图：卡片与全透明模式都能渲染，且不会破坏后续实盘视图。
+        # 休市估算视图：完整卡片与精简模式都能渲染，且不会破坏后续实盘视图。
         estimate = ReferenceEstimate(
             price=778.0,
             low=774.0,
@@ -2441,7 +2558,7 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         report = (
             "SELFTEST OK\n"
             f"price={snap.price:.2f} high={snap.high:.2f} low={snap.low:.2f} points={len(snap.points)}\n"
-            f"alpha_checks=exclusive; ghost={GHOST_W}x{GHOST_H}; card={WINDOW_W}x{WINDOW_H}\n"
+            f"display_checks=exclusive; ghost={GHOST_W}x{GHOST_H}; card={WINDOW_W}x{WINDOW_H}\n"
             f"calendar={calendar['earliest']}~{calendar['latest']} ({calendar['holiday_count']} holidays)\n"
         )
     except Exception:  # noqa: BLE001

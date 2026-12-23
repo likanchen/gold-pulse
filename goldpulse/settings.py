@@ -20,7 +20,13 @@ log = logging.getLogger(__name__)
 
 # 3/5 秒轮询过于频繁，容易触发行情接口限流；旧配置中的 3/5 秒会在读取时自动归并为 10 秒。
 ALLOWED_INTERVALS = (10, 15, 30, 60)
-ALLOWED_ALPHAS = (0.0, 0.70, 0.82, 0.92, 1.0)
+# 完整卡片背景不透明度（仅 full 模式使用）。
+ALLOWED_ALPHAS = (0.70, 0.82, 0.92, 1.0)
+# 仅保留数字和折线模式的背景不透明度（0 表示全透明）。
+MINIMAL_ALPHAS = (0.0, 0.20, 0.40, 0.60)
+DISPLAY_MODE_FULL = "full"
+DISPLAY_MODE_MINIMAL = "minimal"
+ALLOWED_DISPLAY_MODES = (DISPLAY_MODE_FULL, DISPLAY_MODE_MINIMAL)
 AUTOSTART_NAME = "GoldPulse"
 
 
@@ -30,7 +36,9 @@ class Settings:
     y: int | None = None
     always_on_top: bool = True
     locked: bool = False
+    display_mode: str = DISPLAY_MODE_FULL
     background_alpha: float = 0.82
+    minimal_alpha: float = 0.0
     refresh_seconds: int = 10
     autostart: bool = False
     ui_scale: float = DEFAULT_UI_SCALE
@@ -59,10 +67,38 @@ class Settings:
         if isinstance(x, int) and not isinstance(x, bool) and isinstance(y, int) and not isinstance(y, bool):
             out.x, out.y = x, y
         alpha = data.get("background_alpha", out.background_alpha)
-        if isinstance(alpha, (int, float)) and not isinstance(alpha, bool):
-            out.background_alpha = min(ALLOWED_ALPHAS, key=lambda a: abs(a - float(alpha)))
+        legacy_minimal = False
+        if (
+            isinstance(alpha, (int, float))
+            and not isinstance(alpha, bool)
+            and math.isfinite(float(alpha))
+        ):
+            # 旧版本把 0.0 当作“全透明 · 仅保留数字与折线”的唯一入口；
+            # 现在迁移为独立的显示模式，完整卡片透明度恢复默认 0.82。
+            legacy_minimal = float(alpha) <= 1e-9
+            out.background_alpha = (
+                0.82
+                if legacy_minimal
+                else min(ALLOWED_ALPHAS, key=lambda a: abs(a - float(alpha)))
+            )
         else:
             out.background_alpha = 0.82
+        mode = data.get("display_mode")
+        if isinstance(mode, str) and mode in ALLOWED_DISPLAY_MODES:
+            out.display_mode = mode
+        else:
+            out.display_mode = DISPLAY_MODE_MINIMAL if legacy_minimal else DISPLAY_MODE_FULL
+        minimal_alpha = data.get("minimal_alpha", out.minimal_alpha)
+        if (
+            isinstance(minimal_alpha, (int, float))
+            and not isinstance(minimal_alpha, bool)
+            and math.isfinite(float(minimal_alpha))
+        ):
+            out.minimal_alpha = min(
+                MINIMAL_ALPHAS, key=lambda a: abs(a - float(minimal_alpha))
+            )
+        else:
+            out.minimal_alpha = 0.0
         interval = data.get("refresh_seconds", out.refresh_seconds)
         if isinstance(interval, (int, float)) and not isinstance(interval, bool):
             out.refresh_seconds = min(ALLOWED_INTERVALS, key=lambda v: abs(v - float(interval)))

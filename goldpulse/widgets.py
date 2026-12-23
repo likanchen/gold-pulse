@@ -1933,16 +1933,38 @@ class Card(QWidget):
 
     # ---- 绘制 -------------------------------------------------------------
     def paintEvent(self, event) -> None:  # noqa: N802
-        if self._ghost:
+        if self._ghost and self._alpha <= 1e-9:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.scale(self._scale, self._scale)
         w, h = float(self.width()) / self._scale, float(self.height()) / self._scale
-        alpha = self._alpha
+        if self._ghost:
+            # 精简模式可选择带底色（0.20/0.40/0.60），内容布局仍保持紧凑。
+            self._paint_background(
+                p, w, h, self._alpha, radius=14.0, highlight_start=10.0, highlight_end=118.0
+            )
+            p.end()
+            return
+        self._paint_background(
+            p, w, h, self._alpha, radius=22.0, highlight_start=28.0, highlight_end=132.0
+        )
+        p.end()
+
+    @staticmethod
+    def _paint_background(
+        p: QPainter,
+        w: float,
+        h: float,
+        alpha: float,
+        *,
+        radius: float,
+        highlight_start: float,
+        highlight_end: float,
+    ) -> None:
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         fill_rect = QRectF(0.0, 0.0, w, h)
-        panel = _rounded_path(rect, 22.0)
+        panel = _rounded_path(rect, radius)
 
         p.save()
         p.setClipPath(panel)
@@ -1979,7 +2001,7 @@ class Card(QWidget):
         # 顶部一道细金线高光
         p.save()
         p.setClipPath(panel)
-        highlight = QLinearGradient(28.0, 0.0, 132.0, 0.0)
+        highlight = QLinearGradient(highlight_start, 0.0, highlight_end, 0.0)
         highlight.setColorAt(0.0, QColor(255, 239, 197, 0))
         highlight.setColorAt(0.25, QColor(255, 239, 197, round(92 * alpha)))
         highlight.setColorAt(0.7, QColor(255, 239, 197, round(40 * alpha)))
@@ -1987,9 +2009,8 @@ class Card(QWidget):
         pen = QPen(QBrush(highlight), 1.1)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
-        p.drawLine(QPointF(26.0, 1.25), QPointF(136.0, 1.25))
+        p.drawLine(QPointF(highlight_start - 2.0, 1.25), QPointF(highlight_end + 4.0, 1.25))
         p.restore()
-        p.end()
 
 
 class ResizeGrip(QWidget):

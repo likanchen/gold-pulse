@@ -1510,8 +1510,9 @@ class UiTests(unittest.TestCase):
         ghost_x = avail.right() - GHOST_W + 1
         ghost_y = avail.bottom() - GHOST_H + 1
 
-        ctrl.settings.background_alpha = 0.0
-        ctrl._apply_alpha_mode(0.0)
+        ctrl.settings.display_mode = "minimal"
+        ctrl.settings.minimal_alpha = 0.0
+        ctrl._apply_display_mode()
         self.app.processEvents()
         window = ctrl.window
         self.assertTrue(window._ghost)
@@ -1519,7 +1520,9 @@ class UiTests(unittest.TestCase):
         window.move(ghost_x, ghost_y)
         ctrl._on_position_changed(ghost_x, ghost_y)
         self.assertEqual((self.store.load().x, self.store.load().y), (ghost_x, ghost_y))
-        self.assertEqual(self.store.load().background_alpha, 0.0)
+        self.assertEqual(self.store.load().display_mode, "minimal")
+        self.assertEqual(self.store.load().minimal_alpha, 0.0)
+        self.assertEqual(self.store.load().background_alpha, 0.82)
         ctrl._shutdown()
 
         second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
@@ -1534,7 +1537,7 @@ class UiTests(unittest.TestCase):
         finally:
             second._shutdown()
 
-    def test_opacity_checks_are_exclusive_and_ghost_mode_roundtrip(self):
+    def test_display_modes_and_per_mode_opacity_are_exclusive_and_persist(self):
         ctrl = self.controller
         with patch("goldpulse.app.classify_market_state", return_value="trading"):
             ctrl._on_snapshot(mock_snapshot(779.0))
@@ -1542,21 +1545,43 @@ class UiTests(unittest.TestCase):
         def checked_alphas():
             return [value for value, action in ctrl.alpha_actions.items() if action.isChecked()]
 
+        def checked_minimal_alphas():
+            return [
+                value
+                for value, action in ctrl.minimal_alpha_actions.items()
+                if action.isChecked()
+            ]
+
+        def checked_modes():
+            return [
+                mode for mode, action in ctrl.display_actions.items() if action.isChecked()
+            ]
+
+        self.assertEqual(checked_modes(), ["full"])
         self.assertEqual(checked_alphas(), [0.82])
-        for target in (0.70, 1.00, 0.92, 0.0, 0.82, 0.70):
+        self.assertEqual(checked_minimal_alphas(), [0.0])
+        self.assertTrue(ctrl.alpha_menu.menuAction().isVisible())
+        self.assertFalse(ctrl.minimal_alpha_menu.menuAction().isVisible())
+        for target in (0.70, 1.00, 0.92, 0.82, 0.70):
             ctrl.alpha_actions[target].trigger()
             self.app.processEvents()
             self.assertEqual(checked_alphas(), [target], f"alpha={target} 应只有一个勾选")
             self.assertEqual(ctrl.settings.background_alpha, target)
             self.assertEqual(self.store.load().background_alpha, target)
+        self.assertEqual(checked_modes(), ["full"])
 
-        # 进入全透明模式：无底色、无标题与页脚，只留价格/高低/折线。
-        ctrl.alpha_actions[0.0].trigger()
+        # 进入“仅保留数字和折线”：与完整卡片透明度互相独立，默认全透明背景。
+        ctrl.display_actions["minimal"].trigger()
         self.app.processEvents()
         card, window = ctrl.window.card, ctrl.window
-        self.assertEqual(checked_alphas(), [0.0])
+        self.assertEqual(checked_modes(), ["minimal"])
+        self.assertEqual(checked_alphas(), [0.70])
+        self.assertEqual(checked_minimal_alphas(), [0.0])
+        self.assertFalse(ctrl.alpha_menu.menuAction().isVisible())
+        self.assertTrue(ctrl.minimal_alpha_menu.menuAction().isVisible())
         self.assertTrue(card._ghost)
         self.assertTrue(window._ghost)
+        self.assertEqual(card._alpha, 0.0)
         self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
         self.assertTrue(card.header_widget.isHidden())
         self.assertTrue(card.footer_widget.isHidden())
@@ -1569,19 +1594,44 @@ class UiTests(unittest.TestCase):
         self.assertEqual((window.width(), window.height()), (300, 126))
         # QRect.bottom() 是闭区间，底部留白 3px 时最后一行为 GHOST_H - 4。
         self.assertEqual(card.chart.geometry().bottom(), GHOST_H - 4)
-        # 切到全透明模式后，已有的行情与交易状态不能丢。
+        # 切到精简模式后，已有的行情与交易状态不能丢。
         self.assertEqual(card.price_display._price, 779.0)
         self.assertEqual(len(card.chart._points), 5)
         self.assertEqual(ctrl._state, "trading")
         self.assertEqual(ctrl.window.card.chart._state, "trading")
-        self.assertEqual(self.store.load().background_alpha, 0.0)
+        self.assertEqual(self.store.load().display_mode, "minimal")
+        self.assertEqual(self.store.load().background_alpha, 0.70)
+        self.assertEqual(self.store.load().minimal_alpha, 0.0)
 
-        # 切回带底色的卡片。
-        ctrl.alpha_actions[0.70].trigger()
+        # 精简模式下单独调整背景透明度：只改精简背景，布局仍紧凑。
+        for target in (0.20, 0.60, 0.40):
+            ctrl.minimal_alpha_actions[target].trigger()
+            self.app.processEvents()
+            self.assertEqual(checked_minimal_alphas(), [target])
+            self.assertEqual(ctrl.settings.minimal_alpha, target)
+            self.assertEqual(card._alpha, target)
+            self.assertTrue(card._ghost and window._ghost)
+            self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
+            self.assertTrue(card.header_widget.isHidden())
+            self.assertTrue(card.footer_widget.isHidden())
+            self.assertEqual(ctrl.settings.background_alpha, 0.70)
+            self.assertEqual(checked_alphas(), [0.70])
+            self.assertFalse(ctrl.alpha_menu.menuAction().isVisible())
+            self.assertTrue(ctrl.minimal_alpha_menu.menuAction().isVisible())
+            self.assertFalse(window.grab().isNull())
+        self.assertEqual(self.store.load().minimal_alpha, 0.40)
+
+        # 切回完整卡片：恢复完整布局和完整卡片自己的透明度。
+        ctrl.display_actions["full"].trigger()
         self.app.processEvents()
+        self.assertEqual(checked_modes(), ["full"])
         self.assertFalse(card._ghost)
         self.assertFalse(window._ghost)
         self.assertEqual(checked_alphas(), [0.70])
+        self.assertEqual(checked_minimal_alphas(), [0.40])
+        self.assertEqual(card._alpha, 0.70)
+        self.assertTrue(ctrl.alpha_menu.menuAction().isVisible())
+        self.assertFalse(ctrl.minimal_alpha_menu.menuAction().isVisible())
         self.assertEqual((window.width(), window.height()), (WINDOW_W, WINDOW_H))
         self.assertTrue(card.header_widget.isVisible())
         self.assertTrue(card.footer_widget.isVisible())
@@ -1594,21 +1644,66 @@ class UiTests(unittest.TestCase):
         self.assertTrue(card.chart.geometry().bottom() < card.footer_widget.geometry().top())
         self.assertEqual(card.price_display._price, 779.0)
 
-        # 全透明设置会在下次启动时恢复。
-        ctrl.alpha_actions[0.0].trigger()
+        # 两种模式与各自的透明度都会在下次启动时恢复。
+        ctrl.display_actions["minimal"].trigger()
         self.app.processEvents()
         ctrl._shutdown()
         second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
         try:
             self.assertTrue(second.window.card._ghost)
             self.assertEqual((second.window.width(), second.window.height()), (GHOST_W, GHOST_H))
-            self.assertEqual(second.settings.background_alpha, 0.0)
+            self.assertEqual(second.settings.background_alpha, 0.70)
+            self.assertEqual(second.settings.minimal_alpha, 0.40)
+            self.assertEqual(second.window.card._alpha, 0.40)
             self.assertEqual(
                 [value for value, action in second.alpha_actions.items() if action.isChecked()],
-                [0.0],
+                [0.70],
+            )
+            self.assertEqual(
+                [
+                    value
+                    for value, action in second.minimal_alpha_actions.items()
+                    if action.isChecked()
+                ],
+                [0.40],
             )
         finally:
             second._shutdown()
+
+    def test_legacy_zero_background_alpha_loads_as_minimal_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp))
+            store.settings_path.write_text(
+                json.dumps(
+                    {
+                        "background_alpha": 0.0,
+                        "refresh_seconds": 10,
+                        "auto_check_updates": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            legacy = GoldPulseController(
+                self.app, store=store, start_feed=False, show_window=False
+            )
+            try:
+                self.assertEqual(legacy.settings.display_mode, "minimal")
+                self.assertEqual(legacy.settings.minimal_alpha, 0.0)
+                self.assertEqual(legacy.settings.background_alpha, 0.82)
+                self.assertTrue(legacy.window._ghost and legacy.window.card._ghost)
+                self.assertEqual(legacy.window.card._alpha, 0.0)
+                self.assertEqual(
+                    [
+                        mode
+                        for mode, action in legacy.display_actions.items()
+                        if action.isChecked()
+                    ],
+                    ["minimal"],
+                )
+                self.assertTrue(legacy.minimal_alpha_menu.menuAction().isVisible())
+                self.assertFalse(legacy.alpha_menu.menuAction().isVisible())
+            finally:
+                legacy._shutdown()
 
     def test_always_on_top_action_keeps_window_visible(self):
         ctrl = self.controller
@@ -1683,8 +1778,8 @@ class UiTests(unittest.TestCase):
         self.assertLessEqual(window.grip.geometry().right(), window.width() - 1)
         self.assertLessEqual(window.grip.geometry().bottom(), window.height() - 1)
 
-        # 全透明模式沿用同一缩放比例，并在切回卡片后保持。
-        ctrl.alpha_actions[0.0].trigger()
+        # 精简模式沿用同一缩放比例，并在切回卡片后保持。
+        ctrl.display_actions["minimal"].trigger()
         self.app.processEvents()
         self.assertEqual(window.card.width(), round(300 * expected))
         self.assertEqual(window.card.height(), round(126 * expected))
@@ -1692,7 +1787,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(window.card.chart.height(), round(58 * expected))
         self.assertEqual(window.card.price_display.height(), round(42 * expected))
         self.assertTrue(window.grip.isVisible())
-        ctrl.alpha_actions[0.82].trigger()
+        ctrl.display_actions["full"].trigger()
         self.app.processEvents()
         self.assertEqual(window.card.width(), round(CARD_W * expected))
         self.assertEqual(window.card.height(), round(CARD_H * expected))

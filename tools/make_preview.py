@@ -148,7 +148,7 @@ def main() -> int:
     hover_img = render_widget(normal)
     hover_img.save(preview / "hover@2x.png")
 
-    ghost = OverlayWindow(Settings(background_alpha=0.0))
+    ghost = OverlayWindow(Settings(display_mode="minimal", minimal_alpha=0.0))
     ghost.set_ghost_mode(True)
     ghost.card.apply_snapshot(snap, display_state, "down", synced_at)
     ghost.card.layout().activate()

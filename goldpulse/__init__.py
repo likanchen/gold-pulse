@@ -1,6 +1,6 @@
 """金脉 GoldPulse —— AU9999 实时金价桌面悬浮窗。"""
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 APP_NAME = "GoldPulse"
 APP_DISPLAY_NAME = "金脉 · AU9999"
 

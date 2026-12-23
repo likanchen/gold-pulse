@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from . import MAX_UI_SCALE, MIN_UI_SCALE
-from .settings import Settings
+from .settings import DISPLAY_MODE_MINIMAL, Settings
 from .widgets import (
     CARD_H,
     CARD_W,
@@ -68,7 +68,7 @@ class OverlayWindow(QWidget):
         self._force_close = False
         # 全透明模式在外层没有阴影边距，必须在恢复/裁剪初始位置之前就按
         # 全透明尺寸初始化，否则角落窗口会先按卡片尺寸被夹紧，再缩小后留下空隙。
-        self._ghost = settings.background_alpha <= 1e-9
+        self._ghost = settings.display_mode == DISPLAY_MODE_MINIMAL
         self._ui_scale = 1.0
         self._resizing = False
         self._resize_start_scale = 1.0
@@ -95,7 +95,9 @@ class OverlayWindow(QWidget):
         self.setWindowFlags(self._window_flags(settings.always_on_top))
 
         self.card = Card(settings.refresh_seconds, self)
-        self.card.set_alpha(settings.background_alpha)
+        self.card.set_alpha(
+            settings.minimal_alpha if self._ghost else settings.background_alpha
+        )
         if self._ghost:
             self.card.set_ghost(True)
         self.grip = ResizeGrip(self)
