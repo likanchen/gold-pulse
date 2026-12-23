@@ -1,0 +1,1748 @@
+from __future__ import annotations
+
+import os
+import json
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QPoint, QRect, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from goldpulse import MAX_UI_SCALE, MIN_UI_SCALE, __version__  # noqa: E402
+from goldpulse import theme  # noqa: E402
+from goldpulse.app import GoldPulseController  # noqa: E402
+from goldpulse.market import (  # noqa: E402
+    BEIJING_TZ,
+    KLINE_SOURCE,
+    PRIMARY_SOURCE,
+    Snapshot,
+    build_snapshot,
+    unified_slot_x,
+)
+from goldpulse.reference import (  # noqa: E402
+    BACKUP_PROVIDER_EASTMONEY,
+    DEFAULT_BAND_YUAN,
+    get_reference_product,
+    parse_sina_reference,
+)
+from goldpulse.settings import Settings, SettingsStore  # noqa: E402
+from goldpulse.trading_calendar import calendar_status  # noqa: E402
+from goldpulse.widgets import (  # noqa: E402
+    CARD_H,
+    CARD_W,
+    GHOST_H,
+    GHOST_W,
+    WINDOW_H,
+    WINDOW_W,
+)
+from goldpulse.window import EDGE_SNAP_PX, snap_position_to_edges  # noqa: E402
+from goldpulse.updater import UpdateInfo  # noqa: E402
+
+
+def mock_snapshot(price: float = 779.0, source: str | None = None) -> Snapshot:
+    quote = {
+        "data": {
+            "f43": int(price * 100),
+            "f44": 79300,
+            "f45": 77800,
+            "f46": 78749,
+            "f57": "AU9999",
+            "f58": "黄金9999",
+            "f60": 78958,
+        }
+    }
+    trends = {
+        "data": {
+            "trends": [
+                "2026-12-21 20:00,789.58",
+                "2026-12-22 02:30,788.00",
+                "2026-12-22 09:01,785.00",
+                "2026-12-22 12:00,778.00",
+                "2026-12-22 12:53,779.00",
+            ]
+        }
+    }
+    snap = build_snapshot(quote, trends, fetched_at=1.0)
+    snap.source = source or PRIMARY_SOURCE
+    return snap
+
+
+SINA_REF_TEXT = (
+    'var hq_str_hf_XAU="3594.26,3618.680,3594.26,3594.61,3629.84,3588.97,'
+    '15:53:00,3618.68,3620.14,0,0,0,2026-12-22,伦敦金（现货黄金）";\n'
+    'var hq_str_fx_susdcnh="15:53:20,6.714000,6.714300,6.709000,88,6.709000,'
+    '6.715900,6.707100,6.714000,离岸人民币（香港）,0.070000,0.005000,0.001312,,'
+    '6.995700,6.642700,,2026-12-22";'
+)
+
+
+class FakeAlertDialog:
+    def __init__(self, values: dict, accepted: bool = True) -> None:
+        self._values = values
+        self._accepted = accepted
+        self.init_args = None
+
+    def exec(self) -> int:
+        return 1 if self._accepted else 0
+
+    def values(self) -> dict:
+        return dict(self._values)
+
+
+class FakeParamsDialog:
+    values_to_return: dict = {}
+
+    def __init__(self, parent, product) -> None:
+        self.product = product
+
+    def exec(self) -> int:
+        return 1
+
+    def values(self) -> dict:
+        return dict(self.values_to_return)
+
+
+class FakeUpdateDialog:
+    choice_to_return = "later"
+
+    def __init__(self, parent, update, current_version, can_install) -> None:
+        self.update = update
+        self.current_version = current_version
+        self.can_install = can_install
+        self.choice = "later"
+
+    def exec(self) -> int:
+        self.choice = self.choice_to_return
+        return 1
+
+
+SAMPLE_UPDATE = UpdateInfo(
+    tag="v2.0.0",
+    version="2.0.0",
+    name="GoldPulse 2.0.0",
+    notes="- OTA 测试更新\n- 第二行说明",
+    html_url="https://github.com/likanchen/gold-pulse/releases/tag/v2.0.0",
+    published_at="2026-12-23T08:00:00Z",
+    asset_name="GoldPulse-portable-v2.0.0.zip",
+    download_url=(
+        "https://github.com/likanchen/gold-pulse/releases/download/v2.0.0/"
+        "GoldPulse-portable-v2.0.0.zip"
+    ),
+    size=1234567,
+    sha256="a" * 64,
+)
+
+
+def set_alert_via_dialog(
+    ctrl,
+    *,
+    upper=None,
+    lower=None,
+    percent=None,
+    repeat=False,
+    muted=False,
+    paused=False,
+    accepted=True,
+):
+    fake = FakeAlertDialog(
+        {
+            "upper": upper,
+            "lower": lower,
+            "percent": percent,
+            "repeat": repeat,
+            "muted": muted,
+            "paused": paused,
+        },
+        accepted=accepted,
+    )
+    with patch("goldpulse.app.AlertDialog", return_value=fake):
+        ctrl.act_set_alert.trigger()
+    return fake
+
+
+class UiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["goldpulse-tests"])
+        theme.apply_app_theme(cls.app)
+
+    def setUp(self):
+        # 旧测试用固定历史时间戳；先用“新鲜报价”模拟，陈旧报价由专门测试覆盖。
+        self._age_patch = patch("goldpulse.app.quote_ages", return_value=(0.0, 0.0))
+        self._age_patch.start()
+        self.addCleanup(self._age_patch.stop)
+        # 固定交易时段内的“当前时间”，避免测试在收盘后/周末受轮询节流和时段影响。
+        self._now_patch = patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 23, 10, 0, tzinfo=BEIJING_TZ),
+        )
+        self._now_patch.start()
+        self.addCleanup(self._now_patch.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = SettingsStore(Path(self._tmp.name))
+        self.controller = GoldPulseController(
+            self.app, store=self.store, start_feed=False, show_window=True
+        )
+        self.app.processEvents()
+
+    def tearDown(self):
+        try:
+            self.controller._shutdown()
+        finally:
+            self.app.processEvents()
+            self._tmp.cleanup()
+
+    def _enter_closed_estimate(self, ctrl, *, ref_text=SINA_REF_TEXT, price=779.0):
+        ref = parse_sina_reference(ref_text, fetched_at=time.time())
+        snap = mock_snapshot(price)
+        snap.fetched_at = ref.fetched_at
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=True), \
+                    patch("goldpulse.app.classify_market_state", return_value="trading"):
+                ctrl._on_snapshot(snap)
+                ctrl._on_reference(ref)
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(
+                    parse_sina_reference(ref_text, fetched_at=ref.fetched_at + 10.0)
+                )
+        return ref
+
+    def test_layout_geometry_is_consistent(self):
+        self.assertEqual(self.controller.window.size().width(), WINDOW_W)
+        self.assertEqual(self.controller.window.size().height(), WINDOW_H)
+        card = self.controller.window.card
+        self.assertEqual(card.width(), CARD_W)
+        self.assertEqual(card.height(), CARD_H)
+        self.assertTrue(card.chart.geometry().bottom() < card.footer_widget.geometry().top())
+        self.assertTrue(card.price_display.geometry().bottom() < card.range_panel.geometry().top())
+        self.assertTrue(card.range_panel.geometry().bottom() < card.chart.geometry().top())
+
+    def test_snapshot_update_changes_price_high_low_and_chart(self):
+        ctrl = self.controller
+        snap = mock_snapshot(779.0)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+        self.app.processEvents()
+        card = ctrl.window.card
+        self.assertEqual(card.price_display._price, 779.0)
+        self.assertEqual(card.price_display._prev_close, 789.58)
+        self.assertAlmostEqual(card.range_panel._high, 793.0)
+        self.assertAlmostEqual(card.range_panel._low, 778.0)
+        self.assertEqual(len(card.chart._points), 5)
+        self.assertEqual(card.chart._slots[0], 0.0)
+        self.assertAlmostEqual(card.chart._slots[-1], unified_slot_x(570 + 53))
+        self.assertEqual(card.chart._view_mode, "live")
+        self.assertEqual(card.chart._axis_mode, "unified")
+        self.assertEqual(card.chart._estimate_start_index, len(snap.points))
+        self.assertEqual(card.status_pill._label, "交易中")
+        self.assertRegex(card.time_label.text(), r"^行情 12:53 · 同步 \d{2}:\d{2}:\d{2}$")
+        self.assertEqual(card.fresh_label.text(), "每 10 秒刷新")
+        self.assertTrue(ctrl._state == "trading")
+        self.assertTrue(card.chart._state == "trading")
+        self.assertTrue(ctrl.window._pulse_timer.isActive())
+
+    def test_tick_direction_flash_on_price_move(self):
+        ctrl = self.controller
+        snap = mock_snapshot(779.0)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_snapshot(mock_snapshot(780.0))
+        # 与上一笔相比上涨：国内配色为红，并触发闪烁动画。
+        self.assertEqual(ctrl.window.card.price_display._tick_color, theme.UP)
+        self.assertGreater(ctrl.window.card.price_display._flash, 0.0)
+
+    def test_failure_keeps_last_data_and_goes_offline_then_recovers(self):
+        ctrl = self.controller
+        snap = mock_snapshot(779.0)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_fetch_failed("boom")
+        self.assertEqual(ctrl._state, "offline")
+        self.assertEqual(ctrl.window.card.status_pill._label, "连接中断")
+        self.assertIn("连接中断", ctrl.window.card.fresh_label.text())
+        self.assertEqual(ctrl.window.card.price_display._price, 779.0)
+        self.assertEqual(len(ctrl.window.card.chart._points), 5)
+        self.assertFalse(ctrl.window._pulse_timer.isActive())
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.5))
+        self.assertEqual(ctrl._state, "trading")
+        self.assertEqual(ctrl.window.card.status_pill._label, "交易中")
+        self.assertTrue(ctrl.window._pulse_timer.isActive())
+
+    def test_offline_with_no_previous_data_stays_empty(self):
+        ctrl = self.controller
+        ctrl._on_fetch_failed("boom")
+        card = ctrl.window.card
+        self.assertEqual(ctrl._state, "offline")
+        self.assertIsNone(card.price_display._price)
+        self.assertEqual(card.time_label.text(), "连接中断")
+        self.assertEqual(card.chart._state, "offline")
+        self.assertEqual(card.chart._points, [])
+
+    def test_menu_interval_and_alpha_actions_update_state_and_disk(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        ctrl._on_interval_triggered(ctrl.interval_actions[15])
+        self.assertEqual(ctrl.settings.refresh_seconds, 15)
+        self.assertEqual(ctrl.window.card.fresh_label.text(), "每 15 秒刷新")
+        self.assertEqual(self.store.load().refresh_seconds, 15)
+        ctrl._on_alpha_triggered(ctrl.alpha_actions[0.92])
+        self.assertEqual(ctrl.settings.background_alpha, 0.92)
+        self.assertAlmostEqual(ctrl.window.card._alpha, 0.92)
+        self.assertAlmostEqual(self.store.load().background_alpha, 0.92)
+        self.assertEqual(
+            [value for value, action in ctrl.alpha_actions.items() if action.isChecked()],
+            [0.92],
+        )
+        self.assertEqual(
+            [value for value, action in ctrl.interval_actions.items() if action.isChecked()],
+            [15],
+        )
+
+    def test_fallback_source_is_marked_in_footer(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0, source=KLINE_SOURCE))
+        self.assertIn("备用源", ctrl.window.card.fresh_label.text())
+        self.assertEqual(ctrl.window.card.fresh_label.text(), "备用源 · 每 10 秒刷新")
+        self.assertEqual(ctrl.window.card.status_pill._label, "交易中")
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        self.assertEqual(ctrl.window.card.fresh_label.text(), "每 10 秒刷新")
+
+    def test_each_sync_updates_seconds_clock_and_pulses_endpoint(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        self.assertRegex(card.time_label.text(), r"同步 \d{2}:\d{2}:\d{2}$")
+        # 即使价格与行情分钟都没变，每次成功同步也会更新秒级时间并触发端点光环。
+        card.apply_snapshot(mock_snapshot(779.0), "trading", None, "14:02:35")
+        self.assertEqual(card.time_label.text(), "行情 12:53 · 同步 14:02:35")
+        self.assertGreater(card.chart._sync_flash, 0.0)
+        card.apply_snapshot(mock_snapshot(779.0), "trading", None, "14:02:45")
+        self.assertEqual(card.time_label.text(), "行情 12:53 · 同步 14:02:45")
+
+    def test_closed_market_switches_to_estimate_and_back(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+        self.assertFalse(ctrl._estimate_active)
+        self.assertFalse(card._estimate_mode)
+        self.assertEqual(card.title_label.text(), "AU9999")
+        self.assertEqual(card.chart._view_mode, "live")
+        self.assertEqual(len(ctrl._premium_tracker), 1)
+        premium = ctrl._premium_tracker.median()
+        self.assertAlmostEqual(premium, 779.0 - ref.intl_cny_g, places=9)
+
+        ref_closed = parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0)
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(ref_closed)
+                ctrl._on_reference(ref_closed)
+        self.assertTrue(ctrl._estimate_active)
+        self.assertEqual(len(ctrl._premium_tracker), 1)  # 休市时不累计溢价样本
+        expected = ref_closed.intl_cny_g + premium
+        self.assertAlmostEqual(card.price_display._price, expected, places=9)
+        self.assertAlmostEqual(card.range_panel._high, expected + DEFAULT_BAND_YUAN, places=9)
+        self.assertAlmostEqual(card.range_panel._low, expected - DEFAULT_BAND_YUAN, places=9)
+        self.assertTrue(card._estimate_mode)
+        self.assertEqual(card.title_label.text(), "积存金参考")
+        self.assertEqual(card.subtitle_label.text(), "国际金折算 · 休市参考")
+        self.assertEqual(card.status_pill._label, "参考估算")
+        self.assertEqual(card.chart._view_mode, "estimate")
+        self.assertEqual(card.chart._estimate_start_index, len(snap.points))
+        self.assertEqual(card.range_panel._label_high, "参考上限")
+        self.assertEqual(card.range_panel._label_low, "参考下限")
+        self.assertIn("估算", card.time_label.text())
+        self.assertIn("溢价", card.time_label.text())
+        self.assertIn("休市参考", card.fresh_label.text())
+        self.assertEqual(ctrl._state, "estimate")
+        self.assertEqual(len(card.chart._points), len(snap.points) + 1)
+        self.assertFalse(ctrl.window._pulse_timer.isActive())
+        self.assertIn("积存金参考", ctrl.tray.toolTip() if ctrl.tray is not None else "积存金参考")
+
+        # AU9999 恢复报价后立即切回实盘，并恢复交易日最高/最低标签。
+        snap2 = mock_snapshot(779.5)
+        with patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap2)
+        self.assertFalse(ctrl._estimate_active)
+        self.assertFalse(card._estimate_mode)
+        self.assertEqual(card.title_label.text(), "AU9999")
+        self.assertEqual(card.subtitle_label.text(), "黄金9999 · 上金所现货")
+        self.assertEqual(card.chart._view_mode, "live")
+        self.assertEqual(card.status_pill._label, "交易中")
+        self.assertEqual(card.range_panel._label_high, "交易日最高")
+        self.assertEqual(card.range_panel._label_low, "交易日最低")
+        self.assertAlmostEqual(card.price_display._price, 779.5)
+
+    def test_offhours_reference_toggle(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0))
+                self.assertTrue(ctrl._estimate_active)
+                self.assertTrue(ctrl.act_offhours.isChecked())
+
+                ctrl.act_offhours.trigger()  # 关闭休市跟踪
+                self.app.processEvents()
+                self.assertFalse(ctrl.settings.offhours_reference)
+                self.assertFalse(ctrl._estimate_active)
+                self.assertFalse(card._estimate_mode)
+                self.assertEqual(card.status_pill._label, "休市")
+                self.assertEqual(card.chart._view_mode, "live")
+                self.assertFalse(self.store.load().offhours_reference)
+                self.assertFalse(ctrl.feed._reference_enabled)
+
+                ctrl.act_offhours.trigger()  # 重新开启
+                self.app.processEvents()
+                self.assertTrue(ctrl.settings.offhours_reference)
+                self.assertTrue(ctrl._estimate_active)
+                self.assertTrue(card._estimate_mode)
+                self.assertTrue(ctrl.feed._reference_enabled)
+                self.assertTrue(self.store.load().offhours_reference)
+
+    def test_reference_history_backfill_merges_and_extends_chart(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=True), \
+                    patch("goldpulse.app.classify_market_state", return_value="trading"):
+                ctrl._on_snapshot(snap)
+                ctrl._on_reference(ref)
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0))
+                live_price = card.price_display._price
+                history = [
+                    ("2026-12-22 15:30", 777.0),
+                    ("2026-12-22 15:31", 777.4),
+                    ("2026-12-22 15:32", 777.2),
+                    # 与实时参考点同一分钟：历史值不应覆盖实时值。
+                    ("2026-12-22 15:53", 999.0),
+                ]
+                ctrl._on_reference_history(history)
+        self.assertTrue(ctrl._backfill_loaded)
+        timestamps = [ts for ts, _ in ctrl._reference_points]
+        self.assertEqual(
+            timestamps,
+            ["2026-12-22 15:30", "2026-12-22 15:31", "2026-12-22 15:32", "2026-12-22 15:53"],
+        )
+        session_count = len(snap.points)
+        self.assertEqual(len(card.chart._points), session_count + 4)
+        self.assertEqual(card.chart._estimate_start_index, session_count)
+        self.assertAlmostEqual(card.chart._points[session_count][1], 777.0)
+        self.assertAlmostEqual(card.chart._points[-1][1], live_price)
+        self.assertEqual(card.chart._points[session_count][2], "2026-12-22 15:30")
+        self.assertEqual(card.chart._view_mode, "estimate")
+        self.assertGreaterEqual(card.chart._points[session_count][0], 0.90)
+        self.assertLessEqual(card.chart._points[-1][0], 1.0)
+        self.assertEqual(len(card.chart._points), session_count + 4)
+
+        # 回到 AU9999 实盘后，历史缓存清空，迟到的历史结果也不会污染图表。
+        snap2 = mock_snapshot(779.5)
+        with patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap2)
+        self.assertEqual(ctrl._reference_points, [])
+        self.assertFalse(ctrl._backfill_loaded)
+        ctrl._on_reference_history(history)
+        self.assertEqual(ctrl._reference_points, [])
+        self.assertEqual(card.chart._view_mode, "live")
+
+    def test_estimate_gap_maps_to_evening_morning_and_weekend_bands(self):
+        ctrl = self.controller
+        snap = mock_snapshot(779.0)
+        ctrl._snapshot = snap
+
+        # 日盘收盘后：15:30–20:00 晚间休市带。
+        snap.quote_time = "2026-12-22 15:29"
+        ctrl._estimate_gap, ctrl._estimate_gap_key = None, None
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 22, 16, 30, tzinfo=BEIJING_TZ),
+        ):
+            gap = ctrl._estimate_gap_info()
+        self.assertEqual(gap[0], "evening")
+        self.assertEqual(gap[1], datetime(2026, 12, 22, 15, 30, tzinfo=BEIJING_TZ))
+        self.assertEqual(gap[2], datetime(2026, 12, 22, 20, 0, tzinfo=BEIJING_TZ))
+
+        # 夜盘收盘后：02:30–09:00 早间休市带。
+        snap.quote_time = "2026-12-22 02:29"
+        ctrl._estimate_gap, ctrl._estimate_gap_key = None, None
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 22, 3, 0, tzinfo=BEIJING_TZ),
+        ):
+            gap = ctrl._estimate_gap_info()
+        self.assertEqual(gap[0], "morning")
+        self.assertEqual(gap[1], datetime(2026, 12, 22, 2, 30, tzinfo=BEIJING_TZ))
+        self.assertEqual(gap[2], datetime(2026, 12, 22, 9, 0, tzinfo=BEIJING_TZ))
+
+        # 周五夜盘收盘后的周末：早间休市带一直延伸到周一 09:00。
+        snap.quote_time = "2026-12-26 02:29"
+        ctrl._estimate_gap, ctrl._estimate_gap_key = None, None
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 26, 3, 0, tzinfo=BEIJING_TZ),
+        ):
+            gap = ctrl._estimate_gap_info()
+        self.assertEqual(gap[0], "morning")
+        self.assertEqual(gap[1], datetime(2026, 12, 26, 2, 30, tzinfo=BEIJING_TZ))
+        self.assertEqual(gap[2], datetime(2026, 12, 28, 9, 0, tzinfo=BEIJING_TZ))
+
+        # 春节 9 天长假：从节前收盘扫描到节后首个交易日 09:00 开市。
+        snap.quote_time = "2026-02-13 15:30"
+        ctrl._estimate_gap, ctrl._estimate_gap_key = None, None
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 2, 17, 10, 0, tzinfo=BEIJING_TZ),
+        ):
+            gap = ctrl._estimate_gap_info()
+        self.assertEqual(gap[0], "evening")
+        self.assertEqual(gap[1], datetime(2026, 2, 13, 15, 31, tzinfo=BEIJING_TZ))
+        self.assertEqual(gap[2], datetime(2026, 2, 24, 9, 0, tzinfo=BEIJING_TZ))
+
+    def test_delayed_quote_uses_delayed_estimate_and_session_position(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        now_dt = datetime(2026, 12, 22, 15, 20, tzinfo=BEIJING_TZ)
+        ref_text = SINA_REF_TEXT.replace("15:53:00", "15:18:00").replace(
+            "15:53:20", "15:19:20"
+        )
+        ref = parse_sina_reference(ref_text, fetched_at=now_dt.timestamp())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch("goldpulse.app.now_beijing", return_value=now_dt), \
+                patch.object(ctrl, "_request_reference_history", return_value=None), \
+                patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="closed"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+
+        self.assertTrue(ctrl._estimate_active)
+        self.assertEqual(ctrl._estimate_reason_active, "delayed")
+        self.assertEqual(ctrl._state, "estimate")
+        self.assertEqual(card.title_label.text(), "积存金参考")
+        self.assertEqual(card.subtitle_label.text(), "国际金折算 · 行情延迟参考")
+        self.assertEqual(card.status_pill._label, "延迟估算")
+        self.assertTrue(card._estimate_mode)
+        self.assertEqual(card.chart._view_mode, "estimate")
+        self.assertIn("延迟参考", card.fresh_label.text())
+        self.assertIn("行情延迟", card.status_pill.toolTip())
+        self.assertIn("31.1034768", card.price_display.toolTip())
+        self.assertIn("延迟估算", ctrl.tray.toolTip() if ctrl.tray is not None else "延迟估算")
+        # 交易时段内的估算点按真实时间落在日盘带 0.50–0.90，而不是休市带。
+        estimate_points = card.chart._points[card.chart._estimate_start_index :]
+        self.assertTrue(estimate_points)
+        for x, _value, _ts in estimate_points:
+            self.assertGreaterEqual(x, 0.50)
+            self.assertLessEqual(x, 0.90)
+
+    def test_reference_product_switch_changes_subtitle_band_and_tooltip(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch("goldpulse.app.market_session_open", return_value=True), \
+                patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+        premium = ctrl._premium_tracker.median()
+        ref_closed = parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0)
+        with patch("goldpulse.app.market_session_open", return_value=False), \
+                patch("goldpulse.app.classify_market_state", return_value="closed"), \
+                patch.object(ctrl, "_request_reference_history", return_value=None):
+            ctrl._on_reference(ref_closed)
+            self.assertEqual(card.subtitle_label.text(), "国际金折算 · 休市参考")
+            self.assertAlmostEqual(
+                card.range_panel._high - card.price_display._price,
+                DEFAULT_BAND_YUAN,
+                places=9,
+            )
+            self.assertIn("通用积存金", card.price_display.toolTip())
+
+            ctrl.reference_product_actions["icbc"].trigger()
+            self.app.processEvents()
+            self.assertEqual(ctrl.settings.reference_product, "icbc")
+            self.assertEqual(self.store.load().reference_product, "icbc")
+            self.assertTrue(ctrl.reference_product_actions["icbc"].isChecked())
+            self.assertFalse(ctrl.reference_product_actions["generic"].isChecked())
+            self.assertEqual(card.subtitle_label.text(), "工行积存金 · 休市估算")
+            self.assertAlmostEqual(
+                card.price_display._price,
+                ref_closed.intl_cny_g + premium,
+                places=9,
+            )
+            self.assertAlmostEqual(
+                card.range_panel._high - card.price_display._price, 5.0, places=9
+            )
+            self.assertIn("工行积存金", card.price_display.toolTip())
+            self.assertIn("31.1034768", card.price_display.toolTip())
+
+            ctrl.reference_product_actions["czb"].trigger()
+            self.app.processEvents()
+            self.assertEqual(card.subtitle_label.text(), "浙商积存金 · 休市估算")
+            self.assertAlmostEqual(
+                card.range_panel._high - card.price_display._price, 5.0, places=9
+            )
+
+            ctrl.reference_product_actions["generic"].trigger()
+            self.app.processEvents()
+            self.assertEqual(card.subtitle_label.text(), "国际金折算 · 休市参考")
+            self.assertAlmostEqual(
+                card.range_panel._high - card.price_display._price,
+                DEFAULT_BAND_YUAN,
+                places=9,
+            )
+
+    def test_estimate_band_widens_when_premium_is_unstable(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        base_now = time.time()
+        for offset, value in enumerate((2.0, 4.0, 2.0, 4.0)):
+            ctrl._premium_tracker.add(value, base_now - 30 + offset)
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=base_now)
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch("goldpulse.app.market_session_open", return_value=False), \
+                patch("goldpulse.app.classify_market_state", return_value="closed"), \
+                patch.object(ctrl, "_request_reference_history", return_value=None):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+        # 中位数 3.0，MAD=1.0 → 稳健离散度 1.4826 → 区间加宽 2.2 → 4.0+2.2=6.2
+        self.assertAlmostEqual(card.price_display._price, ref.intl_cny_g + 3.0, places=9)
+        self.assertAlmostEqual(
+            card.range_panel._high - card.price_display._price, 6.2, places=9
+        )
+        self.assertAlmostEqual(
+            card.price_display._price - card.range_panel._low, 6.2, places=9
+        )
+
+    def test_backfill_status_footer_states(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=True), \
+                    patch("goldpulse.app.classify_market_state", return_value="trading"):
+                ctrl._on_snapshot(snap)
+                ctrl._on_reference(ref)
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(
+                    parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0)
+                )
+                self.assertEqual(ctrl._backfill_state, "loading")
+                self.assertIn("回补中", card.fresh_label.text())
+
+                ctrl._on_reference_history_failed("timeout")
+                self.assertEqual(ctrl._backfill_state, "failed")
+                self.assertIn("仅实时估算", card.fresh_label.text())
+                self.assertFalse(card.chart._estimate_connected)
+
+                ctrl._on_reference_history([("2026-12-22 15:30", 777.0)])
+                self.assertEqual(ctrl._backfill_state, "done")
+                self.assertTrue(ctrl._backfill_loaded)
+                self.assertIn("每 30 秒刷新", card.fresh_label.text())
+                self.assertTrue(card.chart._estimate_connected)
+
+                ctrl._on_reference_history([])
+                self.assertEqual(ctrl._backfill_state, "failed")
+                self.assertIn("仅实时估算", card.fresh_label.text())
+                self.assertFalse(card.chart._estimate_connected)
+
+    def test_holiday_calendar_marks_estimate_reason_closed(self):
+        ctrl = self.controller
+        ctrl._snapshot = mock_snapshot(779.0)
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 2, 17, 10, 0, tzinfo=BEIJING_TZ),
+        ):
+            self.assertEqual(ctrl._estimate_reason(), "closed")
+        # 节前无夜市：15:30 后即按休市处理，而不是行情延迟。
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 31, 20, 30, tzinfo=BEIJING_TZ),
+        ):
+            self.assertEqual(ctrl._estimate_reason(), "closed")
+
+    def test_backup_reference_shows_backup_badge(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        ref.provider = BACKUP_PROVIDER_EASTMONEY
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch.object(ctrl, "_request_reference_history", return_value=None), \
+                patch("goldpulse.app.market_session_open", return_value=False), \
+                patch("goldpulse.app.classify_market_state", return_value="closed"):
+            ctrl._on_snapshot(snap)
+            ctrl._on_reference(ref)
+        self.assertTrue(card._estimate_mode)
+        self.assertTrue(card.price_display._estimate_backup)
+        self.assertIn("备用源", card.price_display.toolTip())
+        self.assertNotIn("备用源", card.title_label.text())
+
+    def test_small_scale_hides_secondary_axis_labels(self):
+        ctrl = self.controller
+        chart = ctrl.window.card.chart
+        self.assertTrue(chart._show_secondary_time_labels())
+        ctrl.window.set_ui_scale(0.75)
+        self.app.processEvents()
+        self.assertEqual(chart._scale, 0.75)
+        self.assertFalse(chart._show_secondary_time_labels())
+        ctrl.window.set_ui_scale(1.0)
+        self.app.processEvents()
+        self.assertTrue(chart._show_secondary_time_labels())
+        ctrl.window.set_ghost_mode(True)
+        self.app.processEvents()
+        self.assertFalse(chart._show_secondary_time_labels())
+        ctrl.window.set_ghost_mode(False)
+        self.app.processEvents()
+        self.assertTrue(chart._show_secondary_time_labels())
+
+    def test_price_alert_dual_targets_repeat_mute_and_history(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(780.0))
+        set_alert_via_dialog(
+            ctrl, upper=781.0, lower=778.0, repeat=True, muted=True
+        )
+        self.assertEqual(ctrl.settings.alert_upper, 781.0)
+        self.assertEqual(ctrl.settings.alert_lower, 778.0)
+        self.assertTrue(ctrl.settings.alert_repeat)
+        self.assertTrue(ctrl.settings.alert_muted)
+        loaded = self.store.load()
+        self.assertEqual((loaded.alert_upper, loaded.alert_lower), (781.0, 778.0))
+        self.assertIn("↑781.00", ctrl.act_set_alert.text())
+        self.assertIn("↓778.00", ctrl.act_set_alert.text())
+        self.assertTrue(ctrl.act_clear_alert.isVisible())
+
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(782.0))
+        self.assertEqual(ctrl.settings.alert_upper, 781.0)
+        self.assertTrue(ctrl.settings.alert_upper_latched)
+        self.assertEqual(len(ctrl.settings.alert_history), 1)
+        entry = ctrl.settings.alert_history[-1]
+        self.assertEqual(entry["kind"], "upper")
+        self.assertEqual(entry["source"], "AU9999 现价")
+        self.assertEqual(entry["price"], 782.0)
+        self.assertEqual(entry["target"], 781.0)
+        self.assertTrue(entry["muted"])
+        self.assertIn("AU9999 现价 ¥782.00 已到达上限 ¥781.00", ctrl._last_alert_message)
+        self.assertIn("上涨提醒", ctrl._last_alert_message)
+
+        # 重复提醒：仍在上限上方不重复触发；回落到上限下方后重新布防。
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(783.0))
+        self.assertEqual(len(ctrl.settings.alert_history), 1)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(780.5))
+        self.assertFalse(ctrl.settings.alert_upper_latched)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(781.5))
+        self.assertEqual(len(ctrl.settings.alert_history), 2)
+        self.assertEqual(ctrl.settings.alert_history[-1]["kind"], "upper")
+
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(777.5))
+        self.assertEqual(ctrl.settings.alert_history[-1]["kind"], "lower")
+        self.assertTrue(ctrl.settings.alert_lower_latched)
+        self.assertIn("已到达下限 ¥778.00", ctrl._last_alert_message)
+        self.assertIn("下跌提醒", ctrl._last_alert_message)
+
+        self.assertIn("上限到价（上涨）", ctrl.format_alert_history())
+        self.assertIn("下限到价（下跌）", ctrl.format_alert_history())
+        self.assertIn("静音", ctrl.format_alert_history())
+        self.assertIn("最近触发记录（3）", ctrl.act_alert_history.text())
+
+        ctrl.act_clear_alert.trigger()
+        self.assertIsNone(ctrl.settings.alert_upper)
+        self.assertIsNone(ctrl.settings.alert_lower)
+        self.assertIsNone(ctrl.settings.alert_percent)
+        self.assertFalse(ctrl.settings.alert_upper_latched)
+        self.assertEqual(ctrl.act_set_alert.text(), "设置到价提醒…")
+        self.assertFalse(ctrl.act_clear_alert.isVisible())
+        self.assertEqual(len(self.store.load().alert_history), 3)
+
+    def test_price_alert_percent_reminder_pause_and_tick(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(780.0))
+        set_alert_via_dialog(ctrl, percent=1.0, repeat=False)
+        self.assertEqual(ctrl.settings.alert_percent, 1.0)
+        self.assertEqual(ctrl.settings.alert_percent_baseline, 780.0)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(787.7))
+        self.assertEqual(ctrl.settings.alert_percent, 1.0)
+        self.assertEqual(len(ctrl.settings.alert_history), 0)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(788.0))
+        self.assertIsNone(ctrl.settings.alert_percent)
+        self.assertIsNone(ctrl.settings.alert_percent_baseline)
+        self.assertEqual(ctrl.settings.alert_history[-1]["kind"], "percent_up")
+        self.assertIn("较基准 ¥780.00 上涨 1%", ctrl._last_alert_message)
+        self.assertIn("AU9999 现价", ctrl._last_alert_message)
+
+        # 重复百分比：触发后以触发价为新基准，仍需再走满一个百分比。
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(780.0))
+        set_alert_via_dialog(ctrl, percent=1.0, repeat=True)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(788.0))
+        self.assertEqual(ctrl.settings.alert_percent, 1.0)
+        self.assertEqual(ctrl.settings.alert_percent_baseline, 788.0)
+        count = len(ctrl.settings.alert_history)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(795.0))
+        self.assertEqual(len(ctrl.settings.alert_history), count)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(796.0))
+        self.assertEqual(len(ctrl.settings.alert_history), count + 1)
+        self.assertEqual(ctrl.settings.alert_percent_baseline, 796.0)
+
+        # 暂停时不检查，取消暂停后独立 1 秒节拍立即检查。
+        ctrl.settings.alert_paused = True
+        ctrl.settings.alert_percent_baseline = 796.0
+        ctrl._sync_menu_checks()
+        before = len(ctrl.settings.alert_history)
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(810.0))
+        self.assertEqual(len(ctrl.settings.alert_history), before)
+        ctrl.act_alert_paused.trigger()
+        self.assertFalse(ctrl.settings.alert_paused)
+        ctrl._on_tick()
+        self.assertEqual(len(ctrl.settings.alert_history), before + 1)
+        self.assertEqual(ctrl.settings.alert_history[-1]["kind"], "percent_up")
+
+        ctrl.act_clear_alert_history.trigger()
+        self.assertEqual(ctrl.settings.alert_history, [])
+        self.assertFalse(ctrl.act_alert_history.isEnabled())
+        self.assertFalse(ctrl.act_clear_alert_history.isVisible())
+
+    def test_price_alert_rejects_inverted_bounds(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(780.0))
+        with patch.object(ctrl, "_notify") as notify:
+            set_alert_via_dialog(ctrl, upper=778.0, lower=780.0)
+        self.assertIsNone(ctrl.settings.alert_upper)
+        self.assertIsNone(ctrl.settings.alert_lower)
+        notify.assert_called_once()
+
+    def test_price_alert_triggers_on_estimate_price(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref = parse_sina_reference(SINA_REF_TEXT, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=True), \
+                    patch("goldpulse.app.classify_market_state", return_value="trading"):
+                ctrl._on_snapshot(snap)
+                ctrl._on_reference(ref)
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(
+                    parse_sina_reference(SINA_REF_TEXT, fetched_at=ref.fetched_at + 10.0)
+                )
+                price = card.price_display._price
+                ctrl.settings.alert_upper = int(price * 100) / 100.0
+                ctrl.settings.alert_lower = None
+                ctrl.settings.alert_percent = None
+                ctrl.settings.alert_upper_latched = False
+                ctrl._save_settings()
+                ctrl._sync_menu_checks()
+                ctrl._update_estimate_display()
+        self.assertIsNone(ctrl.settings.alert_upper)
+        self.assertIn("参考估算价", ctrl._last_alert_message)
+        self.assertIn("已到达上限", ctrl._last_alert_message)
+        self.assertIn("上涨提醒", ctrl._last_alert_message)
+        self.assertEqual(ctrl.settings.alert_history[-1]["source"], "参考估算价")
+
+    def test_alert_dialog_values_restore_and_restart(self):
+        from goldpulse.dialogs import AlertDialog
+
+        settings = Settings(
+            alert_upper=781.5,
+            alert_lower=778.0,
+            alert_percent=1.2,
+            alert_repeat=True,
+            alert_muted=True,
+            alert_paused=True,
+        )
+        dialog = AlertDialog(None, settings, 780.0, "AU9999 现价")
+        self.assertEqual(dialog.upper_spin.value(), 781.5)
+        self.assertEqual(dialog.lower_spin.value(), 778.0)
+        self.assertEqual(dialog.percent_spin.value(), 1.2)
+        self.assertTrue(dialog.repeat_check.isChecked())
+        self.assertTrue(dialog.muted_check.isChecked())
+        self.assertTrue(dialog.paused_check.isChecked())
+        self.assertEqual(
+            dialog.values(),
+            {
+                "upper": 781.5,
+                "lower": 778.0,
+                "percent": 1.2,
+                "repeat": True,
+                "muted": True,
+                "paused": True,
+            },
+        )
+        dialog.restore_defaults()
+        self.assertEqual(
+            dialog.values(),
+            {
+                "upper": None,
+                "lower": None,
+                "percent": None,
+                "repeat": False,
+                "muted": False,
+                "paused": False,
+            },
+        )
+        # 提醒设置跨重启保留。
+        ctrl = self.controller
+        ctrl.settings.alert_upper = 781.5
+        ctrl.settings.alert_lower = 778.0
+        ctrl.settings.alert_percent = 1.2
+        ctrl.settings.alert_percent_baseline = 780.0
+        ctrl.settings.alert_repeat = True
+        ctrl.settings.alert_muted = True
+        ctrl._save_settings()
+        ctrl._shutdown()
+        second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
+        try:
+            self.assertEqual(second.settings.alert_upper, 781.5)
+            self.assertEqual(second.settings.alert_lower, 778.0)
+            self.assertEqual(second.settings.alert_percent, 1.2)
+            self.assertEqual(second.settings.alert_percent_baseline, 780.0)
+            self.assertTrue(second.settings.alert_repeat)
+            self.assertTrue(second.settings.alert_muted)
+        finally:
+            second._shutdown()
+
+    def test_alert_message_click_shows_window(self):
+        ctrl = self.controller
+        self.assertTrue(ctrl.window.isVisible())
+        ctrl.hide_window()
+        self.assertFalse(ctrl.window.isVisible())
+        self.assertTrue(ctrl.feed._paused)
+        ctrl._on_tray_message_clicked()
+        self.assertTrue(ctrl.window.isVisible())
+        self.assertFalse(ctrl.feed._paused)
+
+    def test_reference_params_custom_buy_sell_band_and_reset(self):
+        ctrl = self.controller
+        self._enter_closed_estimate(ctrl)
+        card = ctrl.window.card
+        base_price = card.price_display._price
+        FakeParamsDialog.values_to_return = {"spread": 10.0, "bias": 2.0, "band": 6.0}
+        with patch.object(ctrl, "_request_reference_history", return_value=None), \
+                patch("goldpulse.app.ReferenceParamsDialog", FakeParamsDialog):
+            ctrl.act_reference_params.trigger()
+        self.assertEqual(
+            ctrl.settings.reference_params,
+            {"generic": {"spread": 10.0, "bias": 2.0, "band": 6.0}},
+        )
+        product = ctrl._reference_product()
+        self.assertTrue(product.custom)
+        self.assertEqual((product.spread, product.bias, product.band), (10.0, 2.0, 6.0))
+        self.assertEqual(self.store.load().reference_params, ctrl.settings.reference_params)
+        self.assertAlmostEqual(card.price_display._price, base_price + 2.0, places=6)
+        self.assertAlmostEqual(
+            card.price_display._buy_price, card.price_display._price + 5.0, places=6
+        )
+        self.assertAlmostEqual(
+            card.price_display._sell_price, card.price_display._price - 5.0, places=6
+        )
+        self.assertAlmostEqual(
+            card.range_panel._high - card.price_display._price, 6.0, places=4
+        )
+        self.assertIn("参考买入", card.price_display.toolTip())
+        self.assertIn("点差 10.00 元/克", card.price_display.toolTip())
+        self.assertIn("自定义", card.price_display.toolTip())
+        self.assertIn("自定义", ctrl.act_reference_params.text())
+        self.assertTrue(ctrl.act_reset_reference_params.isVisible())
+
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            ctrl.act_reset_reference_params.trigger()
+        self.assertEqual(ctrl.settings.reference_params, {})
+        self.assertFalse(ctrl._reference_product().custom)
+        self.assertAlmostEqual(card.price_display._price, base_price, places=6)
+        self.assertAlmostEqual(
+            card.price_display._buy_price, base_price + 2.0, places=6
+        )
+        self.assertAlmostEqual(
+            card.range_panel._high - card.price_display._price,
+            DEFAULT_BAND_YUAN,
+            places=4,
+        )
+        self.assertIn("内置预设", card.price_display.toolTip())
+        self.assertFalse(ctrl.act_reset_reference_params.isVisible())
+
+    def test_reference_params_dialog_restore_defaults(self):
+        from goldpulse.dialogs import ReferenceParamsDialog
+
+        product = get_reference_product("icbc", {"icbc": {"spread": 9.0, "bias": -1.0, "band": 6.0}})
+        dialog = ReferenceParamsDialog(None, product)
+        self.assertIn("自定义", dialog.layout().itemAt(0).widget().text())
+        self.assertEqual(
+            dialog.values(), {"spread": 9.0, "bias": -1.0, "band": 6.0}
+        )
+        dialog.restore_defaults()
+        self.assertEqual(
+            dialog.values(), {"spread": 5.0, "bias": 0.0, "band": 5.0}
+        )
+
+    def test_stale_quote_footer_warning_and_stale_band(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.quote_ages", return_value=(60.0, 2000.0)):
+            self._enter_closed_estimate(ctrl)
+        card = ctrl.window.card
+        self.assertEqual(card._estimate_warnings, ("汇率延迟",))
+        self.assertTrue(card.price_display._estimate_warn)
+        self.assertIn("汇率延迟", card.fresh_label.text())
+        self.assertIn("回补中", card.fresh_label.text())
+        self.assertIn("报价状态：汇率延迟", card.price_display.toolTip())
+        self.assertIn("33 分钟前", card.price_display.toolTip())
+        self.assertGreaterEqual(
+            card.range_panel._high - card.price_display._price, 5.99
+        )
+
+    def test_history_cache_persists_and_restores_as_cached(self):
+        ctrl = self.controller
+        self._enter_closed_estimate(ctrl)
+        with patch.object(ctrl, "_request_reference_history", return_value=None):
+            ctrl._on_reference_history(
+                (
+                    [
+                        ("2026-12-25 15:31", 777.0),
+                        ("2026-12-25 15:32", 777.3),
+                    ],
+                    "eastmoney",
+                )
+            )
+        self.assertEqual(ctrl._backfill_state, "done")
+        self.assertEqual(ctrl._history_provider, "eastmoney")
+        self.assertEqual(len(ctrl._cached_history), 3)
+        self.assertIn("东方财富分时（备用）", ctrl.window.card.price_display.toolTip())
+        state = self.store.load_reference_state()
+        self.assertIn("history", state)
+        self.assertEqual(state["history"]["provider"], "eastmoney")
+        self.assertEqual(len(state["history"]["points"]), 3)
+        self.assertGreater(state["history"]["saved_at"], time.time() - 60)
+        ctrl._shutdown()
+
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 26, 10, 0, tzinfo=BEIJING_TZ),
+        ), patch(
+            "goldpulse.app.GoldPulseController._request_reference_history",
+            return_value=None,
+        ):
+            second = GoldPulseController(
+                self.app, store=self.store, start_feed=False, show_window=False
+            )
+        try:
+            self.assertEqual(second._backfill_state, "cached")
+            self.assertTrue(second._history_from_cache)
+            self.assertTrue(second._cached_history)
+            self.assertIn("缓存历史", second.window.card.fresh_label.text())
+            self.assertTrue(second.window.card.chart._estimate_connected)
+            with patch.object(second, "_request_reference_history", return_value=None):
+                second._on_reference_history_failed("timeout")
+            self.assertEqual(second._backfill_state, "cached")
+            self.assertIn("缓存历史", second.window.card.fresh_label.text())
+            with patch.object(second, "_request_reference_history", return_value=None):
+                second._on_reference_history(([], "sina"))
+            self.assertEqual(second._backfill_state, "cached")
+            with patch(
+                "goldpulse.app.now_beijing",
+                return_value=datetime(2026, 12, 26, 10, 0, tzinfo=BEIJING_TZ),
+            ), patch.object(second, "_request_reference_history", return_value=None):
+                second._on_reference_history(
+                    ([("2026-12-25 15:33", 777.6)], "eastmoney")
+                )
+            self.assertEqual(second._backfill_state, "done")
+            self.assertEqual(second._history_provider, "eastmoney")
+            self.assertFalse(second._history_from_cache)
+            self.assertEqual(second._reference_points[-1], ("2026-12-25 15:33", 777.6))
+            self.assertIn("每 60 秒刷新", second.window.card.fresh_label.text())
+        finally:
+            second._shutdown()
+
+    def test_long_holiday_recent_estimate_view_toggle(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        ref_text = (
+            SINA_REF_TEXT.replace("2026-12-22", "2026-02-17")
+            .replace("15:53:00", "10:00:00")
+            .replace("15:53:20", "10:00:20")
+        )
+        ref = parse_sina_reference(ref_text, fetched_at=time.time())
+        snap = mock_snapshot(779.0)
+        snap.fetched_at = ref.fetched_at
+        snap.quote_time = "2026-02-13 15:30"
+        holiday_now = datetime(2026, 2, 17, 10, 0, tzinfo=BEIJING_TZ)
+        points = [
+            ("2026-02-16 20:00", 776.0),
+            ("2026-02-17 04:00", 776.5),
+            ("2026-02-17 06:00", 777.0),
+            ("2026-02-17 08:00", 777.2),
+            ("2026-02-17 10:00", 777.4),
+        ]
+        with patch("goldpulse.app.now_beijing", return_value=holiday_now), \
+                patch.object(ctrl, "_request_reference_history", return_value=None):
+            with patch("goldpulse.app.market_session_open", return_value=True), \
+                    patch("goldpulse.app.classify_market_state", return_value="trading"):
+                ctrl._on_snapshot(snap)
+                ctrl._on_reference(ref)
+            with patch("goldpulse.app.market_session_open", return_value=False), \
+                    patch("goldpulse.app.classify_market_state", return_value="closed"):
+                ctrl._on_reference(
+                    parse_sina_reference(ref_text, fetched_at=ref.fetched_at + 10.0)
+                )
+                ctrl._on_reference_history((points, "sina"))
+            self.assertTrue(card._estimate_recent)
+            self.assertEqual(card._estimate_reason, "closed")
+            self.assertEqual(card.chart._axis_mode, "recent")
+            self.assertEqual(card.chart._view_mode, "estimate")
+            self.assertIn("近期估算", card.subtitle_label.text())
+            self.assertIn("近期估算", card.fresh_label.text())
+            self.assertIn("每 60 秒刷新", card.fresh_label.text())
+            self.assertEqual(card.chart._points[0][2], "2026-02-17 04:00")
+            self.assertEqual(card.chart._points[-1][2], "2026-02-17 10:00")
+            self.assertGreaterEqual(len(card.chart._points), 2)
+
+            ctrl.act_recent_estimate.trigger()  # 关闭近期估算 → 回到统一交易日轴
+            self.assertFalse(ctrl.settings.long_holiday_recent)
+            self.assertFalse(card._estimate_recent)
+            self.assertEqual(card.chart._axis_mode, "unified")
+            self.assertNotIn("近期估算", card.fresh_label.text())
+            self.assertIn("休市参考", card.fresh_label.text())
+            self.assertTrue(card.chart._estimate_connected)
+
+            ctrl.act_recent_estimate.trigger()
+            self.assertTrue(ctrl.settings.long_holiday_recent)
+            self.assertTrue(card._estimate_recent)
+            self.assertEqual(card.chart._axis_mode, "recent")
+
+    def test_calendar_import_expired_warning_and_restore(self):
+        ctrl = self.controller
+        payload = {
+            "schema": 1,
+            "source": "测试日历",
+            "updated_at": "2026-01-01",
+            "coverage": ["2026-01-01", "2026-01-02"],
+            "holidays": {"2026-01-01": "测试元旦"},
+            "no_night_session": [],
+        }
+        path = Path(self._tmp.name) / "calendar.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        ok, message = ctrl._import_calendar_file(path)
+        self.assertTrue(ok, message)
+        status = calendar_status()
+        self.assertTrue(status["user_override"])
+        self.assertEqual(status["earliest"], datetime(2026, 1, 1).date())
+        self.assertEqual(status["latest"], datetime(2026, 1, 2).date())
+        self.assertTrue(status["expired"])
+        self.assertEqual(status["holiday_count"], 1)
+        self.assertTrue((self.store.home / "holidays.json").is_file())
+        ctrl._sync_menu_checks()
+        self.assertIn("已过期，需更新", ctrl.act_import_calendar.text())
+        self.assertTrue(ctrl.act_restore_calendar.isVisible())
+        from goldpulse.trading_calendar import is_trading_holiday
+        self.assertTrue(is_trading_holiday(datetime(2026, 1, 1).date()))
+        self.assertFalse(is_trading_holiday(datetime(2026, 2, 17).date()))
+
+        bad = Path(self._tmp.name) / "bad-calendar.json"
+        bad.write_text("{not json", encoding="utf-8")
+        ok, message = ctrl._import_calendar_file(bad)
+        self.assertFalse(ok)
+        self.assertIn("日历文件无效", message)
+        self.assertTrue(calendar_status()["user_override"])
+
+        ok, message = ctrl._restore_bundled_calendar_file()
+        self.assertTrue(ok, message)
+        status = calendar_status()
+        self.assertFalse(status["user_override"])
+        self.assertFalse(status["expired"])
+        self.assertEqual(status["latest"], datetime(2027, 12, 31).date())
+        self.assertTrue(is_trading_holiday(datetime(2026, 2, 17).date()))
+        self.assertFalse((self.store.home / "holidays.json").exists())
+        ctrl._sync_menu_checks()
+        self.assertNotIn("已过期", ctrl.act_import_calendar.text())
+        self.assertFalse(ctrl.act_restore_calendar.isVisible())
+
+    def test_diagnostics_and_clipboard_copy(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        ctrl._on_copy_diagnostics()
+        text = ctrl._last_diagnostics
+        self.assertIn("金脉 GoldPulse 诊断信息", text)
+        self.assertIn("版本：", text)
+        self.assertIn("AU9999=779.00", text)
+        self.assertIn("上次成功=", text)
+        self.assertIn("节假日历：覆盖=2026-01-01~2027-12-31", text)
+        self.assertIn("轮询：用户间隔=10s", text)
+        self.assertIn("参考参数：", text)
+        self.assertIn("当前状态", ctrl._diagnostics_html())
+        try:
+            self.assertIn("金脉 GoldPulse 诊断信息", QGuiApplication.clipboard().text())
+        except Exception:
+            pass
+
+    def test_closed_refresh_pacing_and_alert_speedup(self):
+        ctrl = self.controller
+        ctrl.settings.refresh_seconds = 10
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 26, 10, 0, tzinfo=BEIJING_TZ),
+        ):
+            ctrl._apply_refresh_pacing(force=True)
+            self.assertEqual(ctrl._effective_interval, 60)
+            self.assertEqual(ctrl.feed._interval, 60)
+            self.assertIn("每 60 秒刷新", ctrl.window.card.fresh_label.text())
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 25, 18, 0, tzinfo=BEIJING_TZ),
+        ):
+            ctrl._apply_refresh_pacing()
+            self.assertEqual(ctrl._effective_interval, 30)
+            self.assertEqual(ctrl.feed._interval, 30)
+        with patch(
+            "goldpulse.app.now_beijing",
+            return_value=datetime(2026, 12, 23, 10, 0, tzinfo=BEIJING_TZ),
+        ):
+            ctrl._apply_refresh_pacing()
+            self.assertEqual(ctrl._effective_interval, 10)
+            self.assertEqual(ctrl.feed._interval, 10)
+
+        ctrl.settings.refresh_seconds = 60
+        ctrl.settings.alert_upper = 790.0
+        ctrl.settings.alert_paused = False
+        ctrl._apply_refresh_pacing(force=True)
+        self.assertEqual(ctrl._effective_interval, 10)
+        ctrl.hide_window()
+        self.assertFalse(ctrl.feed._paused)
+        ctrl.act_clear_alert.trigger()
+        self.assertEqual(ctrl._effective_interval, 60)
+        ctrl.hide_window()
+        self.assertTrue(ctrl.feed._paused)
+
+    def test_edge_anchors_and_drag_snap(self):
+        ctrl = self.controller
+        window = ctrl.window
+        avail = self.app.primaryScreen().availableGeometry()
+        window.set_ghost_mode(True)
+        self.app.processEvents()
+        window.move(avail.right() - GHOST_W + 1, avail.bottom() - GHOST_H + 1)
+        window.set_ghost_mode(False)
+        self.app.processEvents()
+        self.assertEqual(
+            (window.x(), window.y()),
+            (avail.right() - window.width() + 1, avail.bottom() - window.height() + 1),
+        )
+        window.set_ui_scale(1.25)
+        self.app.processEvents()
+        self.assertEqual(window.x() + window.width() - 1, avail.right())
+        self.assertEqual(window.y() + window.height() - 1, avail.bottom())
+        window.set_ui_scale(1.0)
+        self.app.processEvents()
+        self.assertEqual(window.x() + window.width() - 1, avail.right())
+        self.assertEqual(window.y() + window.height() - 1, avail.bottom())
+        window.set_ghost_mode(True)
+        self.app.processEvents()
+        self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
+        self.assertEqual(window.x() + window.width() - 1, avail.right())
+        self.assertEqual(window.y() + window.height() - 1, avail.bottom())
+
+        window.move(avail.left() + 100, avail.center().y())
+        target_x = avail.right() - window.width() + 1 - (EDGE_SNAP_PX - 1)
+        window._move_to_clamped(QPoint(target_x, avail.center().y()), avail.center())
+        self.assertEqual(window.x(), avail.right() - window.width() + 1)
+        window.move(avail.center().x(), avail.top() + 100)
+        target_y = avail.bottom() - window.height() + 1 - EDGE_SNAP_PX
+        window._move_to_clamped(QPoint(avail.center().x(), target_y), avail.center())
+        self.assertEqual(window.y(), avail.bottom() - window.height() + 1)
+        window.move(avail.center().x(), avail.center().y())
+        no_snap_x = avail.right() - window.width() + 1 - (EDGE_SNAP_PX + 1)
+        window._move_to_clamped(QPoint(no_snap_x, avail.center().y()), avail.center())
+        self.assertEqual(window.x(), no_snap_x)
+
+    def test_snap_position_helper_for_multiple_screen_geometries(self):
+        first = QRect(0, 0, 1920, 1040)
+        second = QRect(1920, 0, 2560, 1400)
+        right1 = first.right() - 300 + 1
+        self.assertEqual(
+            snap_position_to_edges(right1 - 8, 300, 300, 126, first),
+            (right1, 300),
+        )
+        self.assertEqual(
+            snap_position_to_edges(right1 - 9, 300, 300, 126, first)[0], right1 - 9
+        )
+        self.assertEqual(
+            snap_position_to_edges(first.right(), 910, 300, 126, first),
+            (right1, first.bottom() - 126 + 1),
+        )
+        right2 = second.right() - 300 + 1
+        self.assertEqual(
+            snap_position_to_edges(right2 - 6, second.top() + 5, 300, 126, second),
+            (right2, second.top()),
+        )
+
+    def test_update_menu_auto_check_and_threaded_check_result(self):
+        ctrl = self.controller
+        self.assertTrue(ctrl.settings.auto_check_updates)
+        self.assertTrue(ctrl.act_auto_check_updates.isChecked())
+        self.assertTrue(ctrl.act_check_update.text().startswith("检查更新"))
+        ctrl.act_auto_check_updates.trigger()
+        self.assertFalse(ctrl.settings.auto_check_updates)
+        self.assertFalse(self.store.load().auto_check_updates)
+        ctrl.act_auto_check_updates.trigger()
+        self.assertTrue(ctrl.settings.auto_check_updates)
+        self.assertTrue(ctrl.act_auto_check_updates.isChecked())
+
+        with patch("goldpulse.app.fetch_latest_update", return_value=None) as fetch, \
+                patch.object(ctrl, "_show_info") as show_info:
+            ctrl.act_check_update.trigger()
+            self.assertTrue(ctrl._update_checking)
+            deadline = time.time() + 3.0
+            while ctrl._update_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertFalse(ctrl._update_checking)
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[0], __version__)
+        show_info.assert_called_once()
+        self.assertIn("已是最新版本", show_info.call_args.args[1])
+        self.assertTrue(ctrl._last_update_check_at)
+        self.assertEqual(ctrl._last_update_error, "")
+        self.assertTrue(ctrl.act_check_update.isEnabled())
+        self.assertEqual(ctrl.act_check_update.text(), "检查更新…")
+
+        with patch.object(ctrl, "_notify") as notify, \
+                patch("goldpulse.app.fetch_latest_update", side_effect=RuntimeError("boom")):
+            ctrl._start_update_check(silent=False)
+            deadline = time.time() + 3.0
+            while ctrl._update_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+            self.assertFalse(ctrl._update_checking)
+            self.assertEqual(ctrl._last_update_error, "boom")
+            notify.assert_called_once()
+            self.assertIn("检查更新失败", notify.call_args.args[0])
+
+            ctrl._start_update_check(silent=True)
+            deadline = time.time() + 3.0
+            while ctrl._update_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+            self.assertFalse(ctrl._update_checking)
+            self.assertEqual(notify.call_count, 1)
+
+    def test_update_dialog_choices_and_diagnostics(self):
+        ctrl = self.controller
+        ctrl._update_check_silent = False
+        with patch.object(ctrl, "_start_update_download") as download, \
+                patch("goldpulse.app.can_self_update", return_value=True), \
+                patch("goldpulse.app.UpdateDialog", FakeUpdateDialog):
+            FakeUpdateDialog.choice_to_return = "install"
+            ctrl._update_check_silent = True
+            ctrl._on_update_checked(SAMPLE_UPDATE)
+            self.assertIs(ctrl._update_available, SAMPLE_UPDATE)
+            self.assertIn("发现 v2.0.0", ctrl.act_check_update.text())
+            self.assertIn("OTA 更新", ctrl._format_diagnostics())
+            self.assertIn("可用更新=v2.0.0", ctrl._format_diagnostics())
+            ctrl._update_check_silent = False
+            ctrl._show_update_dialog()
+            download.assert_called_once_with(SAMPLE_UPDATE)
+
+        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
+                patch("goldpulse.app.QDesktopServices.openUrl") as open_url:
+            FakeUpdateDialog.choice_to_return = "open"
+            ctrl._show_update_dialog()
+            open_url.assert_called_once()
+            self.assertEqual(str(open_url.call_args.args[0].toString()), SAMPLE_UPDATE.html_url)
+
+        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
+                patch.object(ctrl, "_start_update_download") as download:
+            FakeUpdateDialog.choice_to_return = "later"
+            ctrl._show_update_dialog()
+            download.assert_not_called()
+
+        with patch("goldpulse.app.QDesktopServices.openUrl") as open_url:
+            ctrl._on_open_releases_triggered()
+            self.assertIn("github.com/likanchen/gold-pulse", open_url.call_args.args[0].toString())
+
+        with patch.object(ctrl, "_show_info") as show_info:
+            ctrl._update_check_silent = False
+            ctrl._on_update_checked(None)
+            show_info.assert_called_once()
+        self.assertIsNone(ctrl._update_available)
+        self.assertEqual(ctrl.act_check_update.text(), "检查更新…")
+        self.assertIn("可用更新=无", ctrl._format_diagnostics())
+
+    def test_update_dialog_widget_choices(self):
+        from goldpulse.dialogs import UpdateDialog
+        from PySide6.QtWidgets import QPlainTextEdit
+
+        dialog = UpdateDialog(None, SAMPLE_UPDATE, "1.9.0", True)
+        self.assertTrue(dialog.install_button.isEnabled())
+        self.assertIn(
+            "OTA 测试更新",
+            dialog.findChildren(QPlainTextEdit)[0].toPlainText(),
+        )
+        dialog.open_button.click()
+        self.assertEqual(dialog.choice, "open")
+        dialog2 = UpdateDialog(None, SAMPLE_UPDATE, "1.9.0", True)
+        dialog2.later_button.click()
+        self.assertEqual(dialog2.choice, "later")
+        dialog3 = UpdateDialog(None, SAMPLE_UPDATE, "1.9.0", False)
+        self.assertFalse(dialog3.install_button.isEnabled())
+        self.assertIn("无法自动替换", dialog3.hint_label.text())
+        self.assertNotEqual(dialog3.choice, "install")
+
+    def test_update_download_callbacks_cancel_and_install_flow(self):
+        ctrl = self.controller
+        fake_path = Path(self._tmp.name) / SAMPLE_UPDATE.asset_name
+
+        def fake_download(update, dest, timeout, progress, cancel_check):
+            progress(1024 * 1024, 2 * 1024 * 1024)
+            return fake_path
+
+        with patch("goldpulse.app.download_update", side_effect=fake_download), \
+                patch(
+                    "goldpulse.app.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.No,
+                ):
+            ctrl._start_update_download(SAMPLE_UPDATE)
+            self.assertTrue(ctrl._update_downloading)
+            deadline = time.time() + 3.0
+            while ctrl._update_downloading and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertFalse(ctrl._update_downloading)
+        self.assertIsNone(ctrl._progress_dialog)
+        self.assertEqual(ctrl._last_update_download_path, fake_path)
+        self.assertTrue(ctrl.act_check_update.isEnabled())
+
+        with patch(
+            "goldpulse.app.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ), patch.object(ctrl, "_install_update", return_value=(True, "script")) as install, \
+                patch.object(ctrl, "quit") as quit_app:
+            ctrl._on_update_downloaded(SAMPLE_UPDATE, fake_path)
+            install.assert_called_once_with(SAMPLE_UPDATE, fake_path)
+            quit_app.assert_called_once()
+
+        ok, message = ctrl._install_update(SAMPLE_UPDATE, fake_path)
+        self.assertFalse(ok)
+        self.assertIn("源码", message)
+
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._update_downloading = True
+            ctrl._on_update_download_failed("__cancelled__")
+            self.assertFalse(ctrl._update_downloading)
+            notify.assert_not_called()
+            ctrl._update_downloading = True
+            ctrl._on_update_download_failed("SHA-256 校验失败")
+            self.assertEqual(ctrl._last_update_error, "SHA-256 校验失败")
+            notify.assert_called_once()
+
+        fake_dialog = MagicMock()
+        ctrl._progress_dialog = fake_dialog
+        ctrl._on_update_progress(5 * 1024 * 1024, 10 * 1024 * 1024)
+        fake_dialog.setMaximum.assert_called_with(10 * 1024 * 1024)
+        fake_dialog.setValue.assert_called_with(5 * 1024 * 1024)
+        self.assertIn("5.0 / 10.0 MB", fake_dialog.setLabelText.call_args.args[0])
+        ctrl._on_update_progress(1024, 0)
+        fake_dialog.setMaximum.assert_called_with(0)
+        ctrl._download_cancel.clear()
+        ctrl._on_cancel_update_download()
+        self.assertTrue(ctrl._download_cancel.is_set())
+        fake_dialog.setLabelText.assert_called_with("正在取消下载…")
+        ctrl._progress_dialog = None
+
+    def test_ghost_corner_position_stays_flush_after_restart(self):
+        ctrl = self.controller
+        avail = self.app.primaryScreen().availableGeometry()
+        ghost_x = avail.right() - GHOST_W + 1
+        ghost_y = avail.bottom() - GHOST_H + 1
+
+        ctrl.settings.background_alpha = 0.0
+        ctrl._apply_alpha_mode(0.0)
+        self.app.processEvents()
+        window = ctrl.window
+        self.assertTrue(window._ghost)
+        self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
+        window.move(ghost_x, ghost_y)
+        ctrl._on_position_changed(ghost_x, ghost_y)
+        self.assertEqual((self.store.load().x, self.store.load().y), (ghost_x, ghost_y))
+        self.assertEqual(self.store.load().background_alpha, 0.0)
+        ctrl._shutdown()
+
+        second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
+        try:
+            restored = second.window
+            self.assertTrue(restored._ghost)
+            self.assertEqual((restored.width(), restored.height()), (GHOST_W, GHOST_H))
+            self.assertEqual((restored.x(), restored.y()), (ghost_x, ghost_y))
+            # 右下角贴边：窗口最后一行/列像素正好落在可用区域边缘。
+            self.assertEqual(restored.x() + restored.width() - 1, avail.right())
+            self.assertEqual(restored.y() + restored.height() - 1, avail.bottom())
+        finally:
+            second._shutdown()
+
+    def test_opacity_checks_are_exclusive_and_ghost_mode_roundtrip(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+
+        def checked_alphas():
+            return [value for value, action in ctrl.alpha_actions.items() if action.isChecked()]
+
+        self.assertEqual(checked_alphas(), [0.82])
+        for target in (0.70, 1.00, 0.92, 0.0, 0.82, 0.70):
+            ctrl.alpha_actions[target].trigger()
+            self.app.processEvents()
+            self.assertEqual(checked_alphas(), [target], f"alpha={target} 应只有一个勾选")
+            self.assertEqual(ctrl.settings.background_alpha, target)
+            self.assertEqual(self.store.load().background_alpha, target)
+
+        # 进入全透明模式：无底色、无标题与页脚，只留价格/高低/折线。
+        ctrl.alpha_actions[0.0].trigger()
+        self.app.processEvents()
+        card, window = ctrl.window.card, ctrl.window
+        self.assertEqual(checked_alphas(), [0.0])
+        self.assertTrue(card._ghost)
+        self.assertTrue(window._ghost)
+        self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
+        self.assertTrue(card.header_widget.isHidden())
+        self.assertTrue(card.footer_widget.isHidden())
+        self.assertTrue(card.price_display._ghost)
+        self.assertTrue(card.range_panel._ghost)
+        self.assertTrue(card.chart._ghost)
+        self.assertEqual(card.price_display.height(), 42)
+        self.assertEqual(card.range_panel.height(), 18)
+        self.assertEqual(card.chart.height(), 58)
+        self.assertEqual((window.width(), window.height()), (300, 126))
+        # QRect.bottom() 是闭区间，底部留白 3px 时最后一行为 GHOST_H - 4。
+        self.assertEqual(card.chart.geometry().bottom(), GHOST_H - 4)
+        # 切到全透明模式后，已有的行情与交易状态不能丢。
+        self.assertEqual(card.price_display._price, 779.0)
+        self.assertEqual(len(card.chart._points), 5)
+        self.assertEqual(ctrl._state, "trading")
+        self.assertEqual(ctrl.window.card.chart._state, "trading")
+        self.assertEqual(self.store.load().background_alpha, 0.0)
+
+        # 切回带底色的卡片。
+        ctrl.alpha_actions[0.70].trigger()
+        self.app.processEvents()
+        self.assertFalse(card._ghost)
+        self.assertFalse(window._ghost)
+        self.assertEqual(checked_alphas(), [0.70])
+        self.assertEqual((window.width(), window.height()), (WINDOW_W, WINDOW_H))
+        self.assertTrue(card.header_widget.isVisible())
+        self.assertTrue(card.footer_widget.isVisible())
+        self.assertFalse(card.price_display._ghost)
+        self.assertFalse(card.range_panel._ghost)
+        self.assertFalse(card.chart._ghost)
+        self.assertEqual(card.price_display.height(), 64)
+        self.assertEqual(card.range_panel.height(), 60)
+        self.assertEqual(card.chart.height(), 100)
+        self.assertTrue(card.chart.geometry().bottom() < card.footer_widget.geometry().top())
+        self.assertEqual(card.price_display._price, 779.0)
+
+        # 全透明设置会在下次启动时恢复。
+        ctrl.alpha_actions[0.0].trigger()
+        self.app.processEvents()
+        ctrl._shutdown()
+        second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
+        try:
+            self.assertTrue(second.window.card._ghost)
+            self.assertEqual((second.window.width(), second.window.height()), (GHOST_W, GHOST_H))
+            self.assertEqual(second.settings.background_alpha, 0.0)
+            self.assertEqual(
+                [value for value, action in second.alpha_actions.items() if action.isChecked()],
+                [0.0],
+            )
+        finally:
+            second._shutdown()
+
+    def test_always_on_top_action_keeps_window_visible(self):
+        ctrl = self.controller
+        self.assertTrue(bool(ctrl.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        ctrl.act_top.trigger()
+        self.app.processEvents()
+        self.assertFalse(ctrl.settings.always_on_top)
+        self.assertFalse(bool(ctrl.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertTrue(ctrl.window.isVisible())
+        ctrl.act_top.trigger()
+        self.app.processEvents()
+        self.assertTrue(ctrl.settings.always_on_top)
+        self.assertTrue(bool(ctrl.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertTrue(ctrl.window.isVisible())
+
+    def test_lock_action_and_position_persistence(self):
+        ctrl = self.controller
+        ctrl.act_lock.trigger()
+        self.assertTrue(ctrl.settings.locked)
+        self.assertTrue(ctrl.window._locked)
+        ctrl._on_position_changed(321, 123)
+        loaded = self.store.load()
+        self.assertEqual((loaded.x, loaded.y), (321, 123))
+
+    def test_show_hide_pauses_feed_and_cache_survives_restart(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        self.assertTrue(self.store.cache_path.exists())
+        self.controller.hide_window()
+        self.assertFalse(ctrl.window.isVisible())
+        self.assertTrue(ctrl.feed._paused)
+        ctrl.show_window()
+        self.assertTrue(ctrl.window.isVisible())
+        self.assertFalse(ctrl.feed._paused)
+        # 新控制器从缓存恢复，未拿到新行情前保持“连接中”，不误报“交易中”。
+        ctrl._shutdown()
+        second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
+        try:
+            self.assertEqual(second.window.card.price_display._price, 779.0)
+            self.assertEqual(second._state, "loading")
+            self.assertEqual(second.window.card.chart._state, "loading")
+        finally:
+            second._shutdown()
+
+    def test_resize_drag_updates_scale_layout_and_persists(self):
+        ctrl = self.controller
+        window = ctrl.window
+        self.assertEqual(window._ui_scale, 1.0)
+        self.assertTrue(window.grip.isVisible())
+        window._begin_resize(QPoint(100, 100))
+        # dx=50, dy=40：比例增量 = 0.5*(dx/起始宽 + dy/起始高)。
+        expected = round(
+            1.0 + 0.5 * (50.0 / window._resize_start_width + 40.0 / window._resize_start_height),
+            2,
+        )
+        window._continue_resize(QPoint(150, 140))
+        window._finish_resize()
+        self.app.processEvents()
+        self.assertEqual(window._ui_scale, expected)
+        self.assertGreater(window._ui_scale, 1.0)
+        self.assertEqual(ctrl.settings.ui_scale, expected)
+        self.assertEqual(self.store.load().ui_scale, expected)
+        margin = round(14 * expected)
+        self.assertEqual(window.card.width(), round(CARD_W * expected))
+        self.assertEqual(window.card.height(), round(CARD_H * expected))
+        self.assertEqual((window.width(), window.height()), (window.card.width() + 2 * margin, window.card.height() + 2 * margin))
+        self.assertEqual(window.card.price_display.height(), round(64 * expected))
+        self.assertEqual(window.card.range_panel.height(), round(60 * expected))
+        self.assertEqual(window.card.chart.height(), round(100 * expected))
+        self.assertGreaterEqual(window.grip.geometry().left(), 0)
+        self.assertLessEqual(window.grip.geometry().right(), window.width() - 1)
+        self.assertLessEqual(window.grip.geometry().bottom(), window.height() - 1)
+
+        # 全透明模式沿用同一缩放比例，并在切回卡片后保持。
+        ctrl.alpha_actions[0.0].trigger()
+        self.app.processEvents()
+        self.assertEqual(window.card.width(), round(300 * expected))
+        self.assertEqual(window.card.height(), round(126 * expected))
+        self.assertEqual((window.width(), window.height()), (window.card.width(), window.card.height()))
+        self.assertEqual(window.card.chart.height(), round(58 * expected))
+        self.assertEqual(window.card.price_display.height(), round(42 * expected))
+        self.assertTrue(window.grip.isVisible())
+        ctrl.alpha_actions[0.82].trigger()
+        self.app.processEvents()
+        self.assertEqual(window.card.width(), round(CARD_W * expected))
+        self.assertEqual(window.card.height(), round(CARD_H * expected))
+
+    def test_resize_clamps_reset_lock_and_restore(self):
+        ctrl = self.controller
+        window = ctrl.window
+        window._begin_resize(QPoint(0, 0))
+        window._continue_resize(QPoint(9000, 9000))
+        window._finish_resize()
+        self.assertEqual(window._ui_scale, MAX_UI_SCALE)
+        self.assertEqual(ctrl.settings.ui_scale, MAX_UI_SCALE)
+        window._begin_resize(QPoint(0, 0))
+        window._continue_resize(QPoint(-9000, -9000))
+        window._finish_resize()
+        self.assertEqual(window._ui_scale, MIN_UI_SCALE)
+        self.assertEqual(ctrl.settings.ui_scale, MIN_UI_SCALE)
+
+        ctrl.act_reset_scale.trigger()
+        self.app.processEvents()
+        self.assertEqual(window._ui_scale, 1.0)
+        self.assertEqual(ctrl.settings.ui_scale, 1.0)
+        self.assertEqual((window.width(), window.height()), (WINDOW_W, WINDOW_H))
+
+        window.set_ui_scale(1.25)
+        self.app.processEvents()
+        self.assertEqual(window._ui_scale, 1.25)
+        self.assertEqual(self.store.load().ui_scale, 1.25)
+
+        # 锁定后不能拖动位置，也不能通过手柄缩放；解锁后恢复手柄。
+        ctrl.act_lock.trigger()
+        self.app.processEvents()
+        self.assertTrue(window._locked)
+        self.assertFalse(window.grip.isVisible())
+        window._begin_resize(QPoint(0, 0))
+        self.assertFalse(window._resizing)
+        ctrl.act_lock.trigger()
+        self.app.processEvents()
+        self.assertFalse(window._locked)
+        self.assertTrue(window.grip.isVisible())
+
+        ctrl._shutdown()
+        second = GoldPulseController(self.app, store=self.store, start_feed=False, show_window=False)
+        try:
+            self.assertEqual(second.window._ui_scale, 1.25)
+            self.assertEqual(second.window.card.width(), round(CARD_W * 1.25))
+            self.assertEqual(second.window.width(), second.window.card.width() + 2 * round(14 * 1.25))
+        finally:
+            second._shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

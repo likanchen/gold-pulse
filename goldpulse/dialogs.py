@@ -1,0 +1,286 @@
+"""设置对话框：参考品种参数、到价提醒。"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from .reference import REFERENCE_PRODUCTS, ReferenceProduct
+from .settings import Settings
+from .updater import UpdateInfo
+
+
+def _make_price_spin(
+    value: float,
+    *,
+    low: float,
+    high: float,
+    step: float,
+    suffix: str = " 元/克",
+) -> QDoubleSpinBox:
+    spin = QDoubleSpinBox()
+    spin.setRange(low, high)
+    spin.setDecimals(2)
+    spin.setSingleStep(step)
+    spin.setSuffix(suffix)
+    spin.setValue(value)
+    spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+    return spin
+
+
+class ReferenceParamsDialog(QDialog):
+    """调整当前参考品种的点差、溢价偏移和区间带宽。"""
+
+    def __init__(
+        self,
+        parent=None,
+        product: ReferenceProduct | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if product is None:
+            product = REFERENCE_PRODUCTS["generic"]
+        self.product = product
+        self.setWindowTitle(f"参考参数 · {product.label}")
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        source_text = "自定义参数（基于内置预设）" if product.custom else "内置预设"
+        header = QLabel(
+            f"<b>当前品种：{product.label}</b><br>"
+            f"参数来源：{source_text}<br>"
+            "以下数值仅用于估算参考，不代表银行实际成交点差。"
+        )
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        form = QFormLayout()
+        self.spread_spin = _make_price_spin(product.spread, low=0.0, high=50.0, step=0.5)
+        self.bias_spin = _make_price_spin(product.bias, low=-50.0, high=50.0, step=0.5)
+        self.band_spin = _make_price_spin(product.band, low=0.5, high=30.0, step=0.5)
+        form.addRow("参考点差（买卖价差）", self.spread_spin)
+        form.addRow("溢价偏移（加到中间价）", self.bias_spin)
+        form.addRow("区间带宽（± 不确定范围）", self.band_spin)
+        layout.addLayout(form)
+
+        note = QLabel(
+            "参考买入价 = 中间参考价 + 点差 / 2；参考卖出价 = 中间参考价 − 点差 / 2。\n"
+            "区间上限 / 下限 = 中间参考价 ± 带宽（带宽还会随溢价离散度和报价陈旧度自动加宽）。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #98A39E;")
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.RestoreDefaults
+        )
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).setText("恢复预设")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(
+            self.restore_defaults
+        )
+        layout.addWidget(buttons)
+
+    def restore_defaults(self) -> None:
+        preset = REFERENCE_PRODUCTS.get(self.product.key, REFERENCE_PRODUCTS["generic"])
+        self.spread_spin.setValue(preset.spread)
+        self.bias_spin.setValue(preset.bias)
+        self.band_spin.setValue(preset.band)
+
+    def values(self) -> dict[str, float]:
+        return {
+            "spread": round(float(self.spread_spin.value()), 2),
+            "bias": round(float(self.bias_spin.value()), 2),
+            "band": round(float(self.band_spin.value()), 2),
+        }
+
+
+class AlertDialog(QDialog):
+    """同时设置上限/下限到价、百分比变动、重复、静音与暂停。"""
+
+    def __init__(
+        self,
+        parent=None,
+        settings: Settings | None = None,
+        current_price: float | None = None,
+        price_source: str = "AU9999 现价",
+    ) -> None:
+        super().__init__(parent)
+        if settings is None:
+            settings = Settings()
+        self.setWindowTitle("到价提醒设置")
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        price_text = (
+            f"当前展示价：<b>¥{current_price:.2f}</b>（{price_source}）"
+            if current_price is not None
+            else "当前没有可用展示价；百分比提醒需要先有价格。"
+        )
+        header = QLabel(price_text + "<br>填写 0 表示不设置；可同时设置上限与下限。")
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        self.upper_spin = QDoubleSpinBox()
+        self.upper_spin.setRange(0.0, 100000.0)
+        self.upper_spin.setDecimals(2)
+        self.upper_spin.setSingleStep(0.5)
+        self.upper_spin.setSuffix(" 元/克")
+        self.upper_spin.setSpecialValueText("不设置")
+        self.upper_spin.setValue(settings.alert_upper or 0.0)
+        self.upper_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.lower_spin = QDoubleSpinBox()
+        self.lower_spin.setRange(0.0, 100000.0)
+        self.lower_spin.setDecimals(2)
+        self.lower_spin.setSingleStep(0.5)
+        self.lower_spin.setSuffix(" 元/克")
+        self.lower_spin.setSpecialValueText("不设置")
+        self.lower_spin.setValue(settings.alert_lower or 0.0)
+        self.lower_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self.percent_spin = QDoubleSpinBox()
+        self.percent_spin.setRange(0.0, 50.0)
+        self.percent_spin.setDecimals(2)
+        self.percent_spin.setSingleStep(0.1)
+        self.percent_spin.setSuffix(" %")
+        self.percent_spin.setSpecialValueText("不设置")
+        self.percent_spin.setValue(settings.alert_percent or 0.0)
+        self.percent_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+        form = QFormLayout()
+        form.addRow("上限到价（涨到）", self.upper_spin)
+        form.addRow("下限到价（跌到）", self.lower_spin)
+        form.addRow("百分比变动（较设置时）", self.percent_spin)
+        layout.addLayout(form)
+
+        self.repeat_check = QCheckBox("重复提醒（需要回落/反向移动后重新布防）")
+        self.repeat_check.setChecked(bool(settings.alert_repeat))
+        self.muted_check = QCheckBox("静音通知（仍记录触发历史）")
+        self.muted_check.setChecked(bool(settings.alert_muted))
+        self.paused_check = QCheckBox("暂停提醒检查")
+        self.paused_check.setChecked(bool(settings.alert_paused))
+        layout.addWidget(self.repeat_check)
+        layout.addWidget(self.muted_check)
+        layout.addWidget(self.paused_check)
+
+        note = QLabel(
+            "到价按当前展示价触发（AU9999 现价或参考估算价）；触发后托盘通知一次，"
+            "未开启重复提醒时自动清除该条目标。百分比提醒以保存时的展示价为基准。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #98A39E;")
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.RestoreDefaults
+        )
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).setText("全部清除")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(
+            self.restore_defaults
+        )
+        layout.addWidget(buttons)
+
+    def restore_defaults(self) -> None:
+        self.upper_spin.setValue(0.0)
+        self.lower_spin.setValue(0.0)
+        self.percent_spin.setValue(0.0)
+        self.repeat_check.setChecked(False)
+        self.muted_check.setChecked(False)
+        self.paused_check.setChecked(False)
+
+    def values(self) -> dict[str, object]:
+        def optional(value: float) -> float | None:
+            return None if value <= 0 else round(float(value), 2)
+
+        return {
+            "upper": optional(self.upper_spin.value()),
+            "lower": optional(self.lower_spin.value()),
+            "percent": optional(self.percent_spin.value()),
+            "repeat": self.repeat_check.isChecked(),
+            "muted": self.muted_check.isChecked(),
+            "paused": self.paused_check.isChecked(),
+        }
+
+
+class UpdateDialog(QDialog):
+    """发现新版本：显示版本号、更新说明，并让用户选择安装/打开发布页/稍后。"""
+
+    def __init__(
+        self,
+        parent=None,
+        update: UpdateInfo | None = None,
+        current_version: str = "",
+        can_install: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.update_info = update
+        self.choice = "later"
+        version = update.version if update is not None else "?"
+        self.setWindowTitle(f"发现新版本 v{version}")
+        self.setModal(True)
+        self.setMinimumWidth(440)
+        layout = QVBoxLayout(self)
+
+        header = QLabel(
+            f"<b>发现新版本 v{version}</b>"
+            + (f"（当前 v{current_version}）" if current_version else "")
+        )
+        layout.addWidget(header)
+        if update is not None:
+            details = f"发布：{update.name or update.tag}"
+            if update.published_at:
+                details += f" · {update.published_at[:10]}"
+            if update.size > 0:
+                details += f" · 更新包 {update.size / (1024 * 1024):.1f} MB"
+            details += " · SHA-256 校验"
+            info_label = QLabel(details)
+            info_label.setStyleSheet("color: #98A39E;")
+            info_label.setWordWrap(True)
+            layout.addWidget(info_label)
+
+            notes = QPlainTextEdit()
+            notes.setReadOnly(True)
+            notes.setPlainText((update.notes or "（该版本没有填写更新说明）").strip())
+            notes.setMaximumHeight(180)
+            layout.addWidget(notes)
+
+        if can_install:
+            hint = "下载并校验后会退出当前程序，由独立更新脚本替换便携文件夹并重新启动。"
+        else:
+            hint = "当前不是可写的 PyInstaller 便携版，无法自动替换；请打开 GitHub 发布页手动下载。"
+        self.hint_label = QLabel(hint)
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet("color: #98A39E;")
+        layout.addWidget(self.hint_label)
+
+        buttons = QDialogButtonBox()
+        self.install_button = QPushButton("下载并安装")
+        self.install_button.setEnabled(bool(can_install and update is not None))
+        self.install_button.clicked.connect(lambda: self._choose("install"))
+        buttons.addButton(self.install_button, QDialogButtonBox.ButtonRole.AcceptRole)
+        self.open_button = QPushButton("打开发布页")
+        self.open_button.clicked.connect(lambda: self._choose("open"))
+        buttons.addButton(self.open_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.later_button = QPushButton("稍后")
+        self.later_button.clicked.connect(lambda: self._choose("later"))
+        buttons.addButton(self.later_button, QDialogButtonBox.ButtonRole.RejectRole)
+        layout.addWidget(buttons)
+
+    def _choose(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
