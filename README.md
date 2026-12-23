@@ -15,7 +15,7 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **实时金价**：AU9999 最新价，默认每 10 秒刷新，可切换 10 / 15 / 30 / 60 秒；默认使用上金所官网分时 + 新浪快照，东方财富只作备用，避免东财 IP 限流影响日常使用。卡片页脚显示秒级“同步 HH:MM:SS”，每次成功同步（即使价格未变）都会跳动；两种模式的折线末端每次同步都会闪一圈确认光环。休市/周末自动放慢到 30/60 秒，恢复交易、手动刷新或启用中的到价提醒会立即恢复较快刷新。
 - **交易日最高 / 最低**：取前一自然日 20:00 夜盘开盘至当日 15:30 日盘收盘这一交易时段的价格极值。
 - **分时走势折线**：当日分钟价格折线（20:00 → 次日 02:30、09:00 → 15:30），压缩休市时段；最新价端点带呼吸光点；鼠标悬停可查看任意时点的价格与涨跌幅。
-- **节假日日历**：内置 `holidays.json`（上金所 2026–2027 年法定节假日休市日与节前无夜市日，含春节 9 天长假、调休周末对上金所仍休市）；可在“参考设置”导入新日历，过期/无效会明确提示；未覆盖的日期按常规时钟与行情新鲜度兜底。
+- **节假日日历**：内置 `holidays.json`（上金所 2026–2027 年法定节假日休市日与节前无夜市日，含春节 9 天长假、调休周末对上金所仍休市）；可在“参考设置”导入新日历或“从 GitHub 更新休市日历…”，过期/无效会明确提示；未覆盖的日期按常规时钟与行情新鲜度兜底。
 - **透明悬浮与贴边**：无边框、圆角半透明卡片，默认始终置顶；可拖动并记住位置；支持锁定位置与大小。拖动到屏幕边缘 8 像素内自动吸附；切换显示模式或缩放时，原来贴住的边保持贴边（修复角落重启后不贴边）。
 - **拖拽调节大小**：窗口右下角有缩放手柄，按住后横向或纵向拖动即可**等比缩放整个界面**（75%–175%）；字号、图标、面板、折线和悬停提示都会同步缩放并保持清晰，缩放比例自动保存，重启后恢复。`菜单 → 恢复默认大小` 可一键回到 100%。
 - **国内配色**：红涨绿跌；价格跳动时，数字会闪现对应颜色。
@@ -27,9 +27,10 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **备用国际金与汇率**：国际金/离岸人民币优先用新浪；失败时依次切换 `gold-api` 伦敦金 + 东方财富 USDCNH → 腾讯实时 USD/CNY（在岸）→ `gold-api` + `open.er-api`（优先 CNH，日频兜底）。备用源时价格徽标显示“估算·备用”，悬停可看数据源、两个报价原始时间及年龄。
 - **报价新鲜度**：伦敦金超过 10 分钟或汇率超过 30 分钟未更新时，页脚显示“金价延迟/汇率延迟/报价延迟”，并自动加宽参考区间（温和 +2、严重 +4 元/克）；报价状态在悬停拆解和诊断信息中完整列出。
 - **历史回补状态**：页脚会显示“回补中… / 缓存历史 / 每 N 秒刷新 / 仅实时估算”。回补成功后序列短时缓存，重启可先显示缓存再后台刷新；历史源按新浪 → 东方财富分时 → 新浪 COMEX 期金 GC × 在岸 USD/CNY 三级回退；失败且无缓存时图表明确画出断点，约每 2 分钟自动重试。
-- **到价提醒**：右键菜单 →“到价提醒 → 设置到价提醒…”，可同时设置**上限、下限和百分比变动**；支持重复提醒（回落重新布防 / 百分比以触发价为新基准）、静音通知、暂停检查、触发历史。触发时托盘通知，点击通知显示悬浮窗；未重复时触发一次自动清除；重启后保持。
-- **数据说明与诊断**：菜单“数据说明…”显示当前数据源状态、上次成功时间、日历覆盖年份、参考参数来源；支持一键“复制诊断信息”，菜单也有单独的“复制诊断信息”。
-- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须通过 SHA-256 校验与 ZIP 完整性/目录校验；安装时由独立脚本等待当前程序退出、替换便携文件夹并重新启动，新版本启动失败会自动恢复旧版本；开发模式只能打开下载页或手动解压。菜单可关闭“启动时检查更新”。
+- **到价提醒**：右键菜单 →“到价提醒 → 设置到价提醒…”，可同时设置**上限、下限和百分比变动**；支持重复提醒（回落重新布防 / 百分比以触发价为新基准）、静音通知、暂停检查、**暂停提醒 1 小时 / 至明早 9:00 / 恢复提醒**、触发历史。触发时托盘通知，点击通知显示悬浮窗；未重复时触发一次自动清除；重启后保持。
+- **设置中心**：右键菜单 →“设置中心…”集中调整显示模式、完整/精简背景不透明度（连续滑块）、刷新间隔、置顶、开机自启、休市参考、启动自动检查更新与 HTTP/HTTPS 代理。代理只影响本程序请求行情、日历与更新的 urllib 会话。
+- **数据说明与诊断**：菜单“数据说明…”显示当前数据源状态、上次成功时间、日历覆盖年份、参考参数来源、OTA 状态；支持一键“复制诊断信息”，菜单有“打开配置/日志目录”。
+- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；安装脚本等待旧进程退出、替换便携文件夹并启动新版本，新版本写入启动成功标记后才清理旧目录，失败自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
 - **系统托盘**：托盘图标显示实时报价提示；左键显示/隐藏，双击显示，中键立即刷新；托盘菜单与悬浮窗右键菜单相同。
 - **其他**：开机自启开关、位置/设置记忆、上次行情缓存、断线自动重试、F5 / Ctrl+R 立即刷新、Ctrl+Q 退出。
 
@@ -39,8 +40,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.9.2\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.9.2.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.10.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.10.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -54,6 +55,7 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 | 按住卡片任意非按钮区域拖动 | 移动悬浮窗，松开后保存位置 |
 | 按住右下角斜线手柄拖动 | 等比缩放整个悬浮窗（75%–175%），松开后保存大小；向左上缩小、向右下放大 |
 | 右键悬浮窗 / 点击 `⋯` 按钮 | 打开菜单 |
+| `菜单 → 设置中心…` | 集中设置显示模式、连续透明度滑块、刷新间隔、置顶、开机自启、休市参考、自动更新与代理 |
 | 点击 `↻` 按钮 / F5 / Ctrl+R | 立即刷新行情 |
 | 托盘图标左键 | 显示 / 隐藏悬浮窗（隐藏时暂停轮询） |
 | 托盘图标中键 | 立即刷新 |
@@ -66,10 +68,11 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 | `菜单 → 休市跟踪积存金参考` | 默认勾选；AU9999 休市或行情停更时自动显示参考估算，开市后自动切回 AU9999 |
 | `菜单 → 参考品种` | 选择通用积存金（默认）/ 工行积存金 / 浙商积存金，对应不同基础区间与界面标注 |
 | `菜单 → 到价提醒 → 设置到价提醒…` | 同时设置上限/下限/百分比变动、重复提醒、静音和暂停；当前展示价（AU9999 或参考估算）作为判断价 |
+| `菜单 → 到价提醒 → 暂停提醒 1 小时 / 暂停提醒至明早 9:00 / 恢复提醒检查` | 临时暂停到价提醒检查（重启后仍保留截止时间），到期自动恢复 |
 | `菜单 → 到价提醒 → 最近触发记录…` / `清除提醒历史` | 查看/清除最近的到价触发记录（含价格来源、方向、目标是/基准、是否静音） |
 | `菜单 → 参考设置 → 参考品种 / 参考参数… / 恢复参考预设参数` | 切换品种、调整点差与溢价偏移/区间带宽，或恢复内置预设 |
-| `菜单 → 参考设置 → 导入休市日历… / 恢复内置休市日历` | 导入并校验新的 `holidays.json`（保存到配置目录）；恢复随包内置日历 |
-| `菜单 → 数据说明… / 复制诊断信息` | 查看动态数据源状态与日历覆盖；一键复制完整诊断文本 |
+| `菜单 → 参考设置 → 导入休市日历… / 从 GitHub 更新休市日历… / 恢复内置休市日历` | 导入本地日历、从仓库 `main` 拉取并校验日历，或恢复随包内置日历 |
+| `菜单 → 数据说明… / 复制诊断信息 / 打开配置/日志目录` | 查看动态数据源状态、日历覆盖与 OTA 状态；一键复制诊断文本；打开配置/日志目录 |
 | `菜单 → 更新 → 检查更新… / 启动时检查更新 / 打开发布页` | 手动检查 GitHub 最新版本、开关启动自动检查、打开 GitHub Releases 页面 |
 | `菜单 → 开机自启` | 写入 / 移除当前用户的 Windows 启动项 |
 | `菜单 → 隐藏到托盘` / `菜单 → 退出` | 隐藏到托盘 / 完全退出 |
@@ -120,17 +123,18 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 ## 在线更新（OTA）
 
-从 v1.9.0 起支持从 GitHub Release 检查并安装新版本；更早的 v1.8.0 没有更新检查功能，首次使用需手动下载本发布。
+从 v1.9.0 起支持从 GitHub Release 检查并安装新版本；v1.10.0 起强制校验更新包数字签名，并在启动时反馈上次更新结果。
 
-1. **检查**：启动约 2.5 秒后（便携版且 `auto_check_updates` 开启）静默访问 `https://api.github.com/repos/likanchen/gold-pulse/releases/latest`；发现更高版本时托盘提示并在“更新 → 检查更新…”中显示版本。手动“检查更新…”会弹出对话框，展示当前版本、最新版本、更新说明、更新包大小和发布页入口。
-2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；优先使用 Release 资源的 `digest`，缺失时读取同 Release 的 `SHA256SUMS.txt`，两者都没有则拒绝更新。下载过程有进度条和取消按钮，上限 250 MB。
-3. **校验**：下载后必须通过 SHA-256 校验；ZIP 必须完整、顶层只有 `GoldPulse/`、包含 `GoldPulse.exe` 与 `_internal/`，拒绝路径穿越/危险文件类型；解压后再次确认可执行文件存在。
-4. **安装**：仅在打包版（PyInstaller 冻结运行）且安装目录可写时提供“下载并安装”。确认后程序退出，独立 PowerShell 脚本从脚本目录启动并切换到系统临时目录（避免锁住安装目录），等待旧进程结束，将新文件换入安装目录并启动新版本；若新版本在 3 秒内退出会自动回滚旧目录，目录移动/清理遇到短暂占用会在约 10 秒内重试。日志写入 `%APPDATA%\GoldPulse\updates\apply_update.log`，并尝试写入安装目录旁的 `goldpulse-update.log`；配置与缓存（`%APPDATA%\GoldPulse`）不变。安装目录不可写或源码运行模式只提供“打开发布页/手动解压”。
-5. **配置**：`settings.json` 的 `auto_check_updates`（默认 `true`）控制启动时自动检查；“更新 → 打开发布页”可随时打开 Releases。更新包和技术细节见 `goldpulse/updater.py`。
+1. **检查**：启动约 2.5 秒后（`auto_check_updates` 开启）静默访问 `https://api.github.com/repos/likanchen/gold-pulse/releases/latest`；使用 ETag 条件请求，未变化时返回 304 不重复下载发布信息；失败后按 5 分钟起指数退避（最长 1 小时），手动检查不受退避限制。发现更高版本时托盘提示并在“更新 → 检查更新…”中显示版本。手动检查会弹出更新说明，包含当前/最新版本、说明、包大小、发布页，以及“跳过此版本”（写入 `update_skipped_version`，自动检查不再提示该版本）。
+2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；校验值优先取 Release 资源 `digest`，缺失时回退同 Release 的 `SHA256SUMS.txt`；同 Release 还必须提供 `GoldPulse-portable-vX.Y.Z.zip.sig`（RSA-3072 PKCS#1 v1.5/SHA-256 签名的 base64 文本）。缺少校验值或签名文件即拒绝更新。下载有进度条/取消，上限 250 MB。
+3. **校验**：下载包依次校验 SHA-256、**内置公钥验签**、下载完整性（Content-Length）、ZIP 结构与体积；顶层必须只有 `GoldPulse/`、包含 `GoldPulse.exe` 与 `_internal/`，拒绝路径穿越/非普通文件/危险文件；解压后再次确认可执行文件存在。
+4. **安装**：仅打包版且安装目录可写时提供。确认后程序退出，独立 PowerShell 脚本以脚本所在目录为工作目录启动并立即切换到系统临时目录，等待旧进程退出；移动/清理遇占用会重试（约 10 秒）。新版本启动后写入 `updates/update_ready.json`，脚本最多等待 12 秒确认标记且进程存活；随后删除旧目录。新版本提前退出则恢复旧目录并写入失败结果。`updates/pending_update.json` 记录升级来源/目标，`updates/update_result.json` 记录成功/失败原因。
+5. **结果反馈与自愈**：新版本启动消费 `pending_update.json`：目标版本等于当前版本时显示“更新完成”；不相等说明旧版本被恢复，显示失败提示（含原因与日志路径）。启动约 10 秒后清理 `stage-v*`、`.part`、除最新外的旧 ZIP、超大更新日志，以及超过 1 小时的 `GoldPulse.old-*` 备份。日志写入 `%APPDATA%\GoldPulse\updates\apply_update.log`，并尝试写入安装目录旁 `goldpulse-update.log`。
+6. **配置**：`auto_check_updates`（默认 `true`）控制启动自动检查；`update_etag`/`update_last_check`/`update_failure_count`/`update_retry_at`/`update_skipped_version` 保存检查缓存与退避状态。更新失败不影响配置/缓存。更新包和技术细节见 `goldpulse/updater.py`。
 
-> 自动更新是免交互覆盖程序文件的能力，只从固定仓库 `likanchen/gold-pulse` 的 GitHub Release 下载并强制 SHA-256 校验；不会在程序里保存 GitHub 令牌。若网络不可达或 API 限流，手动检查会显示错误信息，自动检查只写日志/不打断使用。
+> 自动更新只从固定仓库 `likanchen/gold-pulse` 的 GitHub Release 下载，并强制 SHA-256 + 内置 RSA 公钥验证；不会在程序里保存 GitHub 令牌或更新私钥。若网络不可达或 API 限流，手动检查会显示错误，自动检查只写日志/不打断。
 
-> **v1.9.0 / v1.9.1 用户注意**：这两个版本的更新脚本存在启动参数与工作目录问题，更新时会直接退出而无法自动替换。请手动下载 v1.9.2 便携包解压覆盖一次（`settings.json`/缓存保留），之后版本即可正常使用 OTA 自动安装。
+> **v1.9.0 / v1.9.1 用户注意**：这两个版本的更新脚本有启动参数与工作目录问题，需手动下载 v1.10.0 便携包覆盖一次；v1.9.2 起可正常通过 OTA 升级到 v1.10.0。
 
 ## 设置与文件位置
 
@@ -138,11 +142,11 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 文件 | 内容 |
 | --- | --- |
-| `settings.json` | 位置、界面缩放比例（`ui_scale`，0.75–1.75）、置顶、锁定、显示模式（`display_mode`：`full` 完整卡片 / `minimal` 仅保留数字和折线）、完整卡片背景不透明度（`background_alpha`：0.70/0.82/0.92/1.0）、精简模式背景不透明度（`minimal_alpha`：0.0/0.20/0.40/0.60）、刷新间隔、开机自启、休市参考开关（`offhours_reference`）、参考品种（`reference_product`：`generic`/`icbc`/`czb`）、每品种自定义参数（`reference_params`：`spread`/`bias`/`band`）、长假近期估算（`long_holiday_recent`）、启动时检查更新（`auto_check_updates`，默认 `true`）、到价提醒（`alert_upper`、`alert_lower`、`alert_percent`、`alert_percent_baseline`、`alert_repeat`、`alert_muted`、`alert_paused`、上下限重复布防标志、`alert_history` 最近 20 条触发记录）。旧配置 `background_alpha=0.0` 会自动迁移为 `minimal` + `minimal_alpha=0.0`，完整卡片透明度恢复默认 0.82 |
+| `settings.json` | 位置、界面缩放比例（`ui_scale`，0.75–1.75）、置顶、锁定、显示模式（`display_mode`）、完整卡片背景不透明度（`background_alpha`，0.70–1.00，菜单预设 0.70/0.82/0.92/1.00）、精简模式背景不透明度（`minimal_alpha`，0.00–0.60，菜单预设 0/0.20/0.40/0.60）、刷新间隔、开机自启、休市参考开关（`offhours_reference`）、参考品种与参数、长假近期估算、启动时检查更新（`auto_check_updates`）、代理（`proxy_url`）、OTA 缓存与退避（`update_etag`、`update_last_check`、`update_failure_count`、`update_retry_at`、`update_skipped_version`）、到价提醒（上下限/百分比/重复/静音/暂停/暂停至 `alert_snooze_until`、布防标志、历史）。旧配置 `background_alpha=0.0` 自动迁移为 `minimal` + `minimal_alpha=0.0`，完整卡片透明度恢复 0.82 |
 | `last_snapshot.json` | 最近一次成功行情，用于下次启动时先展示缓存（状态显示“连接中”，直到新行情到达） |
 | `reference_state.json` | 最近 180 个国内溢价样本、最近一次伦敦金/离岸人民币快照（含数据源 provider）与最近成功的历史回补序列（`history.points`/`saved_at`/`provider`，12 小时内有效），用于休市估算、启动恢复和“缓存历史”显示 |
 | `holidays.json` | 可选：用户导入的休市日历（与随包内置 `goldpulse/holidays.json` 同格式，校验后写入；不存在时用内置）；可在“参考设置 → 恢复内置休市日历”中删除 |
-| `updates/` | OTA 下载目录：下载中的 `.part`、校验通过的 `GoldPulse-portable-vX.Y.Z.zip`、解压临时目录 `stage-vX.Y.Z/` 与安装脚本 `apply_update.ps1`（不包含用户配置） |
+| `updates/` | OTA 下载目录：下载中的 `.part`、最新一个校验通过的 ZIP、解压临时目录 `stage-vX.Y.Z/`、安装脚本 `apply_update.ps1`、`pending_update.json`/`update_ready.json`/`update_result.json` 与 `apply_update.log`（启动后自动清理临时残留） |
 | `goldpulse.log` | 运行日志（256 KB 轮转） |
 | `goldpulse.lock` | 单实例锁；重复启动会提示“已经在运行” |
 
@@ -168,7 +172,7 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 py -3 -m unittest discover -s tests -v
 ```
 
-共 134 个测试，覆盖：
+共 150 个测试，覆盖：
 
 - 交易时段边界、节假日兜底与状态判断、holidays.json 校验/覆盖/过期；
 - AU9999 快照/分时解析、价格单位换算、交易日滚动、高低价补全；
@@ -196,7 +200,10 @@ py -3 -m unittest discover -s tests -v
 - 贴边吸附/缩放与模式切换保持贴边、多屏几何坐标辅助函数；精简模式贴右下角的窗口重启后保持贴边；
 - 休市/周末 30/60 秒节流、到价提醒 10 秒保底、隐藏时有提醒继续检测；
 - 诊断信息字段与剪贴板复制、菜单分组、参考参数对话框与提醒对话框；
-- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、便携版更新脚本（路径转义/切换工作目录/回滚）、启动参数与脚本目录、真实 PowerShell 执行脚本回归、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调与诊断字段；
+- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、**RSA-3072 发布签名验证（含测试密钥/篡改/缺失签名）**、ETag 304 缓存、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、便携版更新脚本（路径转义/切换工作目录/回滚/ready 标记/结果文件）、启动参数与脚本目录、真实 PowerShell 执行脚本回归、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调、失败退避/跳过版本/一次性更新通知与清理、诊断字段；
+- 设置中心：显示模式/连续透明度滑块/刷新/置顶/自启/休市参考/自动更新/代理写入与生效、代理环境变量清理；只读/还原行为；
+- 到价提醒暂停 1 小时/至明早 9:00/恢复、暂停期间不触发并保留历史；从 GitHub 更新休市日历并校验落盘；
+- 版本号单一来源同步（`__init__.py` → `version_info.txt` / README 路径）与发布签名工具（PKCS#1/PKCS#8、签名/验签）；
 - 始终置顶、位置锁定、显示/隐藏与轮询暂停。
 
 ## 重新打包
@@ -206,13 +213,15 @@ cd gold-pulse
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-脚本会创建本地的 `.venv`（复用系统已安装的 PySide6，仅额外安装 PyInstaller），运行测试，然后产出：
+脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、运行打包自检，然后产出：
 
-- `dist-portable-v1.9.2\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.9.2.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.10.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.10.0.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
+- `dist\GoldPulse-portable-v1.10.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-Setup-v1.10.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成）
 
-开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，快速确认打包产物能正确加载界面、切换显示模式、两套不透明度菜单互斥且精简背景透明度生效，确认随包 `holidays.json` 已正确载入并检查 OTA 配置；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。普通使用不需要该参数。
+开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单与内置 3072 位验签公钥均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。普通使用不需要该参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑同样流程；打 `v*` tag 时 `release.yml` 自动构建、签名、生成安装器并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。
 
 生成文档预览图和图标：
 
@@ -231,8 +240,9 @@ gold-pulse/
 │  ├─ trading_calendar.py    # 节假日日历校验、内置/用户覆盖与状态
 │  ├─ holidays.json          # 随包发运的 2026–2027 休市日历（可被配置目录同名文件覆盖）
 │  ├─ reference.py           # 伦敦金/离岸人民币折算、备用源、历史回补、溢价与估算
-│  ├─ dialogs.py             # 参考参数、到价提醒、OTA 更新说明对话框
-│  ├─ updater.py             # GitHub Release 检查、SHA-256 校验、下载与便携版替换脚本
+│  ├─ dialogs.py             # 设置中心、参考参数、到价提醒、OTA 更新说明对话框
+│  ├─ updater.py             # GitHub Release 检查、SHA-256、RSA 验签、下载与便携版替换脚本
+│  ├─ update_public_key.json # 随包内置的更新验签公钥（仅公钥）
 │  ├─ settings.py            # 设置、缓存、开机自启
 │  ├─ theme.py               # 颜色、字体、Fusion 深色调色板
 │  ├─ icons.py               # 程序图标绘制
@@ -243,13 +253,31 @@ gold-pulse/
 ├─ preview/                  # README 预览图
 ├─ tests/                    # 单元测试与界面回归测试（含 test_updater.py）
 ├─ tools/                    # 图标与预览图生成脚本
+│  ├─ sync_version.py        # 单一版本来源同步 version_info/README 路径
+│  ├─ sign_release.py        # 使用仓库外私钥生成 .zip.sig（base64）
+│  ├─ build_installer.ps1    # 生成 Inno Setup 安装器
+│  └─ run_selftest.py        # 打包后自检运行器
 ├─ build.ps1                 # 一键测试并打包
+├─ installer/GoldPulse.iss   # Inno Setup 安装器脚本
+├─ .github/workflows/        # CI 与 tag 触发的 Release 工作流
+├─ LICENSE / SECURITY.md     # MIT 许可证与安全报告说明
 ├─ version_info.txt          # Windows 文件版本信息
-├─ requirements.txt
+├─ requirements.txt / requirements-dev.txt
 └─ README.md
 ```
 
 ## 更新记录
+
+### v1.10.0
+
+- **OTA 闭环**：新增 `pending_update.json` / `update_ready.json` / `update_result.json`；新版本启动写入 ready 标记，安装脚本最多等待 12 秒确认标记与进程存活；成功后下次启动托盘提示“更新完成”，失败回恢复旧版本并在下次启动显示失败原因与日志路径。
+- **更新清理**：启动后清理 `stage-v*`、`.part`、旧 ZIP（保留最新一个）、超大更新日志，以及超过 1 小时的旧目录备份；更新日志继续写入 `updates/apply_update.log` 与安装目录旁 `goldpulse-update.log`。
+- **发布签名**：Release 必须同时上传 `GoldPulse-portable-vX.Y.Z.zip.sig`（RSA-3072 PKCS#1 v1.5/SHA-256，base64）；程序内置公钥（`goldpulse/update_public_key.json`，只含公钥）并在下载与安装前验签；缺失或签名错误直接拒绝。私钥不入库。
+- **限流与跳过版本**：检查更新使用 ETag/304 缓存，失败按 5 分钟起指数退避（最多 1 小时），持久化上次检查/失败/跳过版本；更新对话框新增“跳过此版本”，自动检查不再提示已跳过版本。
+- **设置中心**：集中管理显示模式、完整/精简背景透明度连续滑块、刷新间隔、置顶、开机自启、休市参考、自动检查更新与 HTTP/HTTPS 代理（写入 `proxy_url` 并应用到本程序请求）。
+- **提醒与日历**：到价提醒新增“暂停提醒 1 小时 / 至明早 9:00 / 恢复提醒检查”，到期自动恢复且不丢失目标；参考设置新增“从 GitHub 更新休市日历…”（HTTPS 拉取、校验后写入用户日历）。
+- **发布工程与瘦身**：`requirements*.txt` 锁定版本；`tools/sync_version.py` 同步版本元数据与 README 路径；GitHub Actions CI 与 tag 发布工作流；Inno Setup 安装器脚本；打包排除 QtQml/QtQuick/QtPdf/QtVirtualKeyboard 并裁剪多余翻译，ZIP 从 46.4 MB 降至约 37.7 MB，打包后自动自检；新增 MIT LICENSE 与 SECURITY.md。
+- **测试**：共 150 项测试（新增签名、ETag、更新通知/清理、设置中心、暂停提醒、GitHub 日历、版本同步/签名工具等）。
 
 ### v1.9.2
 

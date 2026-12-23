@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.request
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -46,7 +47,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_DISPLAY_NAME, __version__
 from .icons import make_app_icon
-from .dialogs import AlertDialog, ReferenceParamsDialog, UpdateDialog
+from .dialogs import AlertDialog, ReferenceParamsDialog, SettingsDialog, UpdateDialog
 from .market import (
     BEIJING_TZ,
     DAY_BAND_END,
@@ -99,13 +100,18 @@ from .trading_calendar import (
 from .updater import (
     GITHUB_REPO,
     RELEASES_PAGE_URL,
+    UPDATE_KEY_ID,
     UpdateCancelled,
     UpdateInfo,
     can_self_update,
+    cleanup_update_artifacts,
+    consume_update_notice,
+    current_install_dir,
     download_update,
     fetch_latest_update,
     install_downloaded_update,
     is_frozen_app,
+    mark_update_ready,
 )
 from . import theme
 from .widgets import SHADOW_MARGIN
@@ -151,6 +157,9 @@ LONG_HOLIDAY_GAP_HOURS = 72
 RECENT_ESTIMATE_HOURS = 6
 HISTORY_CACHE_TTL_SECONDS = 12 * 3600
 MAX_ALERT_HISTORY = 20
+REMOTE_CALENDAR_URL = (
+    "https://raw.githubusercontent.com/likanchen/gold-pulse/main/goldpulse/holidays.json"
+)
 
 ABOUT_HTML = """
 <div style="min-width: 360px; color: #EDE7D9;">
@@ -237,6 +246,8 @@ class GoldPulseController(QObject):
         self.app = app
         self.store = store or SettingsStore()
         self.settings: Settings = self.store.load()
+        self._proxy_env_vars: set[str] = set()
+        self._apply_proxy_env()
         if autostart_supported():
             self.settings.autostart = is_autostart_enabled()
         reload_calendar(user_path=self.store.home / "holidays.json")
@@ -310,6 +321,9 @@ class GoldPulseController(QObject):
         self._last_update_check_at = ""
         self._last_update_error = ""
         self._last_update_download_path: Path | None = None
+        self._update_check_etag = ""
+        self._startup_update_notice = None
+        self._snooze_resume_pending = False
         self._load_reference_state()
 
         self.tray: QSystemTrayIcon | None = None
@@ -354,6 +368,21 @@ class GoldPulseController(QObject):
         self._warn_calendar_if_needed()
         if start_feed and self.settings.auto_check_updates:
             QTimer.singleShot(2500, self._auto_check_updates)
+        try:
+            self._startup_update_notice = consume_update_notice(
+                self.store.home, __version__
+            )
+            if (
+                self._startup_update_notice is not None
+                and self._startup_update_notice.kind == "success"
+            ):
+                mark_update_ready(self.store.home, __version__)
+        except OSError as exc:
+            log.warning("无法处理更新状态文件: %s", exc)
+        if self._startup_update_notice is not None and start_feed:
+            QTimer.singleShot(800, self._display_update_notice)
+        if start_feed:
+            QTimer.singleShot(10000, self._cleanup_update_artifacts)
 
     # ------------------------------------------------------------------
     # 菜单与托盘
@@ -379,6 +408,10 @@ class GoldPulseController(QObject):
         self.act_hide = QAction("隐藏到托盘", self.menu)
         self.act_hide.triggered.connect(self.hide_window)
         self.menu.addAction(self.act_hide)
+
+        self.act_settings = QAction("设置中心…", self.menu)
+        self.act_settings.triggered.connect(self._on_settings_center_triggered)
+        self.menu.addAction(self.act_settings)
         self.menu.addSeparator()
 
         self.act_top = QAction("始终置顶", self.menu)
@@ -442,6 +475,10 @@ class GoldPulseController(QObject):
         self.act_restore_calendar.triggered.connect(self._on_restore_calendar_triggered)
         self.reference_menu.addAction(self.act_restore_calendar)
 
+        self.act_fetch_calendar = QAction("从 GitHub 更新休市日历…", self.reference_menu)
+        self.act_fetch_calendar.triggered.connect(self._on_fetch_calendar_triggered)
+        self.reference_menu.addAction(self.act_fetch_calendar)
+
         self.alert_menu = self.menu.addMenu("到价提醒")
         self._style_menu(self.alert_menu)
 
@@ -468,6 +505,18 @@ class GoldPulseController(QObject):
         self.act_alert_paused.setCheckable(True)
         self.act_alert_paused.triggered.connect(self._on_alert_paused_toggled)
         self.alert_menu.addAction(self.act_alert_paused)
+
+        self.act_alert_snooze_1h = QAction("暂停提醒 1 小时", self.alert_menu)
+        self.act_alert_snooze_1h.triggered.connect(self._on_alert_snooze_1h)
+        self.alert_menu.addAction(self.act_alert_snooze_1h)
+
+        self.act_alert_snooze_morning = QAction("暂停提醒至明早 9:00", self.alert_menu)
+        self.act_alert_snooze_morning.triggered.connect(self._on_alert_snooze_morning)
+        self.alert_menu.addAction(self.act_alert_snooze_morning)
+
+        self.act_alert_snooze_clear = QAction("恢复提醒检查", self.alert_menu)
+        self.act_alert_snooze_clear.triggered.connect(self._on_alert_snooze_clear)
+        self.alert_menu.addAction(self.act_alert_snooze_clear)
         self.alert_menu.addSeparator()
 
         self.act_alert_history = QAction("最近触发记录…", self.alert_menu)
@@ -569,6 +618,10 @@ class GoldPulseController(QObject):
         self.act_copy_diagnostics.triggered.connect(self._on_copy_diagnostics)
         self.menu.addAction(self.act_copy_diagnostics)
 
+        self.act_open_log_dir = QAction("打开配置/日志目录", self.menu)
+        self.act_open_log_dir.triggered.connect(self._open_log_dir)
+        self.menu.addAction(self.act_open_log_dir)
+
         self.act_quit = QAction("退出", self.menu)
         self.act_quit.triggered.connect(self.quit)
         self.menu.addAction(self.act_quit)
@@ -662,6 +715,16 @@ class GoldPulseController(QObject):
             self.act_alert_repeat.setChecked(bool(self.settings.alert_repeat))
             self.act_alert_muted.setChecked(bool(self.settings.alert_muted))
             self.act_alert_paused.setChecked(bool(self.settings.alert_paused))
+            snoozed = time.time() < float(self.settings.alert_snooze_until or 0.0)
+            self.act_alert_snooze_clear.setEnabled(snoozed)
+            if snoozed:
+                until_text = time.strftime(
+                    "%m-%d %H:%M",
+                    time.localtime(float(self.settings.alert_snooze_until)),
+                )
+                self.act_alert_snooze_clear.setText(f"恢复提醒检查（暂停至 {until_text}）")
+            else:
+                self.act_alert_snooze_clear.setText("恢复提醒检查")
             history_count = len(self.settings.alert_history)
             self.act_alert_history.setText(
                 f"最近触发记录（{history_count}）…" if history_count else "最近触发记录（暂无）…"
@@ -906,7 +969,14 @@ class GoldPulseController(QObject):
         )
 
     def _has_armed_alerts(self) -> bool:
-        return self._has_alert_targets() and not self.settings.alert_paused
+        return (
+            self._has_alert_targets()
+            and not self.settings.alert_paused
+            and not self._alert_snoozed()
+        )
+
+    def _alert_snoozed(self) -> bool:
+        return time.time() < float(self.settings.alert_snooze_until or 0.0)
 
     def _alert_summary(self) -> str:
         s = self.settings
@@ -1067,7 +1137,7 @@ class GoldPulseController(QObject):
         """检查上限/下限/百分比提醒；一次性目标触发后清除，重复目标自动重新布防。"""
 
         s = self.settings
-        if not self._has_alert_targets() or s.alert_paused:
+        if not self._has_alert_targets() or s.alert_paused or self._alert_snoozed():
             return
         price = self._displayed_price()
         if price is None:
@@ -1202,6 +1272,15 @@ class GoldPulseController(QObject):
     def _auto_check_updates(self) -> None:
         if self._quitting or not self.settings.auto_check_updates:
             return
+        if time.time() < float(self.settings.update_retry_at or 0.0):
+            log.info(
+                "自动检查更新处于失败退避期，延后到 %s",
+                time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(float(self.settings.update_retry_at)),
+                ),
+            )
+            return
         self._start_update_check(silent=True)
 
     def _on_check_update_triggered(self, checked: bool = False) -> None:
@@ -1216,13 +1295,21 @@ class GoldPulseController(QObject):
         self._sync_menu_checks()
         bridge = self.update_bridge
         current = __version__
+        etag = self.settings.update_etag or ""
+        self._update_check_etag = etag
 
         def worker() -> None:
+            meta: dict[str, str] = {}
             try:
-                info = fetch_latest_update(current, timeout=8.0)
+                info = fetch_latest_update(
+                    current, timeout=8.0, etag=etag, state=meta
+                )
             except Exception as exc:  # noqa: BLE001
+                if meta.get("etag") is not None:
+                    self._update_check_etag = str(meta.get("etag") or "")
                 bridge.check_failed.emit(str(exc) or "检查更新失败")
             else:
+                self._update_check_etag = str(meta.get("etag") or "")
                 bridge.checked.emit(info)
 
         self._update_thread = threading.Thread(
@@ -1234,6 +1321,12 @@ class GoldPulseController(QObject):
         self._update_checking = False
         self._last_update_check_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
         self._last_update_error = ""
+        self.settings.update_last_check = self._last_update_check_at
+        self.settings.update_failure_count = 0
+        self.settings.update_retry_at = 0.0
+        if self._update_check_etag:
+            self.settings.update_etag = self._update_check_etag[:256]
+        self._save_settings()
         self._update_available = info if isinstance(info, UpdateInfo) else None
         self._sync_menu_checks()
         update = self._update_available
@@ -1244,6 +1337,9 @@ class GoldPulseController(QObject):
             return
         log.info("发现新版本 v%s", update.version)
         if self._update_check_silent:
+            if update.version == self.settings.update_skipped_version:
+                log.info("自动检查已跳过用户忽略的版本 v%s", update.version)
+                return
             if self.tray is not None:
                 self.tray.showMessage(
                     "金脉 · 发现新版本",
@@ -1258,6 +1354,14 @@ class GoldPulseController(QObject):
         self._update_checking = False
         self._last_update_check_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
         self._last_update_error = message
+        self.settings.update_last_check = self._last_update_check_at
+        failures = max(0, int(self.settings.update_failure_count or 0)) + 1
+        self.settings.update_failure_count = min(20, failures)
+        delay = min(3600.0, 300.0 * (2 ** min(8, failures - 1)))
+        self.settings.update_retry_at = time.time() + delay
+        if self._update_check_etag:
+            self.settings.update_etag = self._update_check_etag[:256]
+        self._save_settings()
         log.info("检查更新失败: %s", message)
         self._sync_menu_checks()
         if not self._update_check_silent:
@@ -1273,6 +1377,11 @@ class GoldPulseController(QObject):
             self._start_update_download(update)
         elif dialog.choice == "open":
             QDesktopServices.openUrl(QUrl(update.html_url))
+        elif dialog.choice == "skip":
+            self.settings.update_skipped_version = update.version
+            self._save_settings()
+            self._sync_menu_checks()
+            log.info("用户选择跳过版本 v%s", update.version)
 
     def _on_auto_check_updates_toggled(self, checked: bool) -> None:
         self.settings.auto_check_updates = bool(checked)
@@ -1281,6 +1390,169 @@ class GoldPulseController(QObject):
 
     def _on_open_releases_triggered(self, checked: bool = False) -> None:
         QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL))
+
+    def _display_update_notice(self) -> None:
+        notice = self._startup_update_notice
+        self._startup_update_notice = None
+        if notice is None:
+            return
+        if notice.kind == "success":
+            log.info("更新成功: %s", notice.message)
+            if self.tray is not None:
+                self.tray.showMessage(
+                    "金脉 · 更新完成",
+                    notice.message,
+                    QSystemTrayIcon.MessageIcon.Information,
+                    8000,
+                )
+            elif self.window.isVisible():
+                self._show_info(notice.title, notice.message)
+        else:
+            log.warning("更新失败提示: %s", notice.message)
+            if self.window.isVisible():
+                QMessageBox.warning(self.window, notice.title, notice.message)
+            elif self.tray is not None:
+                self.tray.showMessage(
+                    notice.title,
+                    notice.message,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    10000,
+                )
+
+    def _cleanup_update_artifacts(self) -> None:
+        try:
+            install_dir = current_install_dir() if is_frozen_app() else None
+            removed = cleanup_update_artifacts(self.store.home, install_dir)
+            if removed:
+                log.info("清理更新残留: %s", "、".join(removed))
+        except Exception:  # noqa: BLE001
+            log.debug("清理更新残留失败", exc_info=True)
+
+    def _apply_proxy_env(self) -> None:
+        url = (self.settings.proxy_url or "").strip()
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+        if url:
+            for name in names:
+                os.environ[name] = url
+                self._proxy_env_vars.add(name)
+        else:
+            for name in list(self._proxy_env_vars):
+                os.environ.pop(name, None)
+                self._proxy_env_vars.discard(name)
+
+    def _open_log_dir(self) -> None:
+        try:
+            self.store.home.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.home)))
+        except OSError as exc:
+            self._notify("无法打开日志目录", str(exc))
+
+    def _on_settings_center_triggered(self) -> None:
+        dialog = SettingsDialog(self.window, self.settings)
+        if int(dialog.exec()) != 1:
+            return
+        values = dialog.values()
+        old_top = bool(self.settings.always_on_top)
+        old_autostart = bool(self.settings.autostart)
+        old_offhours = bool(self.settings.offhours_reference)
+        self.settings.display_mode = str(values["display_mode"])
+        self.settings.background_alpha = float(values["background_alpha"])
+        self.settings.minimal_alpha = float(values["minimal_alpha"])
+        self.settings.refresh_seconds = int(values["refresh_seconds"])
+        self.settings.auto_check_updates = bool(values["auto_check_updates"])
+        self.settings.proxy_url = str(values["proxy_url"]).strip()
+        self._apply_display_mode()
+        self._apply_proxy_env()
+        self._apply_refresh_pacing(force=True)
+        if bool(values["always_on_top"]) != old_top:
+            self._on_top_triggered(bool(values["always_on_top"]))
+        if bool(values["autostart"]) != old_autostart and autostart_supported():
+            self._on_autostart_triggered(bool(values["autostart"]))
+        if bool(values["offhours_reference"]) != old_offhours:
+            self._on_offhours_toggled(bool(values["offhours_reference"]))
+        else:
+            self.feed.set_reference_enabled(bool(values["offhours_reference"]))
+        self._save_settings()
+        self._sync_menu_checks()
+        log.info(
+            "设置中心已保存: mode=%s full=%.3f minimal=%.3f interval=%s",
+            self.settings.display_mode,
+            self.settings.background_alpha,
+            self.settings.minimal_alpha,
+            self.settings.refresh_seconds,
+        )
+
+    def _on_fetch_calendar_triggered(self) -> None:
+        try:
+            text = self._fetch_remote_calendar_text()
+            parse_calendar_text(text)
+            user_path = self.store.home / "holidays.json"
+            _atomic_write_text(user_path, text)
+            status = reload_calendar(user_path=user_path)
+            if status.get("error"):
+                raise ValueError(str(status["error"]))
+        except Exception as exc:  # noqa: BLE001
+            self._notify("更新休市日历失败", f"无法从 GitHub 获取有效日历：{exc}")
+            return
+        self._calendar_warned = False
+        self._reconcile_mode(force_normal=False)
+        self._sync_menu_checks()
+        self._update_tray_tooltip()
+        self._warn_calendar_if_needed()
+        log.info(
+            "休市日历已从 GitHub 更新 %s ~ %s",
+            status["earliest"],
+            status["latest"],
+        )
+        self._show_info(
+            "休市日历已更新",
+            f"当前日历覆盖 {status['earliest']} 至 {status['latest']}（{status['source']}）。",
+        )
+
+    def _fetch_remote_calendar_text(self, timeout: float = 8.0) -> str:
+        if not REMOTE_CALENDAR_URL.startswith(
+            "https://raw.githubusercontent.com/likanchen/gold-pulse/"
+        ):
+            raise ValueError("日历地址不是受信任的仓库地址")
+        request = urllib.request.Request(
+            REMOTE_CALENDAR_URL,
+            headers={
+                "User-Agent": f"GoldPulse/{__version__}",
+                "Accept": "application/json, text/plain, */*",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(1_000_001)
+        if len(raw) > 1_000_000:
+            raise ValueError("日历文件超过 1 MB 限制")
+        return raw.decode("utf-8")
+
+    def _set_alert_snooze_until(self, until: float) -> None:
+        self.settings.alert_snooze_until = max(0.0, float(until))
+        self._snooze_resume_pending = self.settings.alert_snooze_until > time.time()
+        self._save_settings()
+        self._sync_menu_checks()
+        self._apply_refresh_pacing(force=True)
+
+    def _on_alert_snooze_1h(self) -> None:
+        until = time.time() + 3600.0
+        self._set_alert_snooze_until(until)
+        log.info(
+            "到价提醒暂停至 %s",
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until)),
+        )
+
+    def _on_alert_snooze_morning(self) -> None:
+        now = now_beijing()
+        target = now.replace(hour=9, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        self._set_alert_snooze_until(target.timestamp())
+        log.info("到价提醒暂停至 %s", target.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def _on_alert_snooze_clear(self) -> None:
+        self._set_alert_snooze_until(0.0)
+        log.info("到价提醒已恢复检查")
 
     def _start_update_download(self, update: UpdateInfo) -> None:
         if self._update_downloading or update is None:
@@ -1507,7 +1779,7 @@ class GoldPulseController(QObject):
             f"；精简布局={self.window._ghost}；尺寸={self.window.width()}x{self.window.height()}"
             f"；缩放={self.window._ui_scale:.2f}；位置=({self.window.x()},{self.window.y()})",
             f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}",
-            f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}）",
+            f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；错误={status['error'] or '无'}",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
             f"溢价样本：当前可用={sample_count}；中位数={('%.3f' % _premium) if _premium is not None else '待校准'}；稳健离散度={('%.3f' % dispersion) if dispersion is not None else '无'}",
@@ -1534,8 +1806,11 @@ class GoldPulseController(QObject):
         )
         lines.append(
             f"OTA 更新：仓库={GITHUB_REPO}；自动检查={self.settings.auto_check_updates}；"
-            f"上次检查={self._last_update_check_at or '无'}；可用更新={available}；"
-            f"错误={self._last_update_error or '无'}；下载中={self._update_downloading}"
+            f"上次检查={self._last_update_check_at or self.settings.update_last_check or '无'}；"
+            f"可用更新={available}；跳过版本={self.settings.update_skipped_version or '无'}；"
+            f"失败退避={self.settings.update_retry_at or 0:.0f}；"
+            f"错误={self._last_update_error or '无'}；下载中={self._update_downloading}；"
+            f"签名公钥={UPDATE_KEY_ID or '缺失'}"
         )
         return "\n".join(lines)
 
@@ -2210,6 +2485,14 @@ class GoldPulseController(QObject):
 
     def _on_tick(self) -> None:
         # 1 秒节拍：跨入/跨出交易时段时即时恢复/放慢轮询；到价提醒独立于界面刷新间隔检查。
+        if self._snooze_resume_pending and not self._alert_snoozed():
+            self._snooze_resume_pending = False
+            if (
+                not self.window.isVisible()
+                and self._has_alert_targets()
+                and not self.settings.alert_paused
+            ):
+                self.feed.set_paused(False)
         self._apply_refresh_pacing()
         if self._has_armed_alerts():
             self._check_alert()
@@ -2414,7 +2697,12 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
     from .widgets import CARD_H, CARD_W, GHOST_H, GHOST_W, WINDOW_H, WINDOW_W
     from .reference import ReferenceEstimate, UnifiedChartData
     from .trading_calendar import calendar_status
-    from .updater import GITHUB_REPO, parse_version
+    from .updater import (
+        GITHUB_REPO,
+        UPDATE_KEY_ID,
+        UPDATE_PUBLIC_MODULUS,
+        parse_version,
+    )
 
     report_path = os.environ.get("GOLDPULSE_SELFTEST_LOG")
     controller: GoldPulseController | None = None
@@ -2438,6 +2726,7 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert calendar["error"] is None, f"休市日历加载错误: {calendar['error']}"
         assert controller.act_reference_params and controller.act_alert_paused, "新设置菜单缺失"
         assert GITHUB_REPO == "likanchen/gold-pulse" and parse_version(__version__), "OTA 配置缺失"
+        assert UPDATE_KEY_ID and UPDATE_PUBLIC_MODULUS.bit_length() >= 3072, "OTA 签名公钥缺失"
         assert controller.act_check_update.text().startswith("检查更新"), "更新菜单缺失"
 
         def checked_alphas() -> list[float]:

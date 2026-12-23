@@ -5,18 +5,23 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
     QVBoxLayout,
+    QWidget,
 )
 
 from .reference import REFERENCE_PRODUCTS, ReferenceProduct
-from .settings import Settings
+from .settings import ALLOWED_INTERVALS, Settings
 from .updater import UpdateInfo
 
 
@@ -276,6 +281,10 @@ class UpdateDialog(QDialog):
         self.open_button = QPushButton("打开发布页")
         self.open_button.clicked.connect(lambda: self._choose("open"))
         buttons.addButton(self.open_button, QDialogButtonBox.ButtonRole.ActionRole)
+        self.skip_button = QPushButton("跳过此版本")
+        self.skip_button.setEnabled(update is not None)
+        self.skip_button.clicked.connect(lambda: self._choose("skip"))
+        buttons.addButton(self.skip_button, QDialogButtonBox.ButtonRole.ActionRole)
         self.later_button = QPushButton("稍后")
         self.later_button.clicked.connect(lambda: self._choose("later"))
         buttons.addButton(self.later_button, QDialogButtonBox.ButtonRole.RejectRole)
@@ -284,3 +293,120 @@ class UpdateDialog(QDialog):
     def _choose(self, choice: str) -> None:
         self.choice = choice
         self.accept()
+
+
+class SettingsDialog(QDialog):
+    """集中设置显示模式、两套透明度、刷新、自启、代理与自动更新。"""
+
+    def __init__(self, parent=None, settings: Settings | None = None) -> None:
+        super().__init__(parent)
+        settings = settings or Settings()
+        self.setWindowTitle("设置中心")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        header = QLabel("<b>设置中心</b><br>所有选项保存到 settings.json，重启后保留。")
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        form = QFormLayout()
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("完整卡片", "full")
+        self.mode_combo.addItem("仅保留数字和折线", "minimal")
+        mode_index = self.mode_combo.findData(settings.display_mode)
+        self.mode_combo.setCurrentIndex(max(0, mode_index))
+        form.addRow("显示模式", self.mode_combo)
+
+        self.full_slider = QSlider(Qt.Orientation.Horizontal)
+        self.full_slider.setRange(70, 100)
+        self.full_slider.setSingleStep(1)
+        self.full_slider.setValue(int(round(settings.background_alpha * 100)))
+        self.full_slider.setTickInterval(5)
+        self.full_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.full_value_label = QLabel(f"{self.full_slider.value()}%")
+        self.full_value_label.setMinimumWidth(38)
+        self.full_slider.valueChanged.connect(
+            lambda value: self.full_value_label.setText(f"{value}%")
+        )
+        full_row = QWidget()
+        full_layout = QHBoxLayout(full_row)
+        full_layout.setContentsMargins(0, 0, 0, 0)
+        full_layout.addWidget(self.full_slider, 1)
+        full_layout.addWidget(self.full_value_label)
+        form.addRow("完整卡片背景不透明度", full_row)
+
+        self.minimal_slider = QSlider(Qt.Orientation.Horizontal)
+        self.minimal_slider.setRange(0, 60)
+        self.minimal_slider.setSingleStep(1)
+        self.minimal_slider.setValue(int(round(settings.minimal_alpha * 100)))
+        self.minimal_slider.setTickInterval(10)
+        self.minimal_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.minimal_value_label = QLabel(f"{self.minimal_slider.value()}%")
+        self.minimal_value_label.setMinimumWidth(38)
+        self.minimal_slider.valueChanged.connect(
+            lambda value: self.minimal_value_label.setText(f"{value}%")
+        )
+        minimal_row = QWidget()
+        minimal_layout = QHBoxLayout(minimal_row)
+        minimal_layout.setContentsMargins(0, 0, 0, 0)
+        minimal_layout.addWidget(self.minimal_slider, 1)
+        minimal_layout.addWidget(self.minimal_value_label)
+        form.addRow("精简背景不透明度", minimal_row)
+
+        self.interval_combo = QComboBox()
+        for seconds in ALLOWED_INTERVALS:
+            label = f"{seconds} 秒" + ("（推荐）" if seconds == 10 else "")
+            self.interval_combo.addItem(label, seconds)
+        interval_index = self.interval_combo.findData(settings.refresh_seconds)
+        self.interval_combo.setCurrentIndex(max(0, interval_index))
+        form.addRow("刷新间隔", self.interval_combo)
+
+        self.top_check = QCheckBox("始终置顶")
+        self.top_check.setChecked(bool(settings.always_on_top))
+        form.addRow("窗口", self.top_check)
+
+        self.autostart_check = QCheckBox("开机自启")
+        self.autostart_check.setChecked(bool(settings.autostart))
+        form.addRow("启动", self.autostart_check)
+
+        self.offhours_check = QCheckBox("休市/周末跟踪积存金参考（估算）")
+        self.offhours_check.setChecked(bool(settings.offhours_reference))
+        form.addRow("参考估算", self.offhours_check)
+
+        self.auto_update_check = QCheckBox("启动时自动检查更新")
+        self.auto_update_check.setChecked(bool(settings.auto_check_updates))
+        form.addRow("自动更新", self.auto_update_check)
+
+        self.proxy_edit = QLineEdit(settings.proxy_url)
+        self.proxy_edit.setPlaceholderText("http://127.0.0.1:7890（留空使用系统/环境代理）")
+        form.addRow("HTTP/HTTPS 代理", self.proxy_edit)
+        layout.addLayout(form)
+
+        note = QLabel(
+            "完整卡片与精简模式分别保存自己的背景不透明度；"
+            "菜单里的预设仍可快速切换。代理仅影响本程序的行情与更新请求。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #98A39E;")
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self) -> dict:
+        return {
+            "display_mode": str(self.mode_combo.currentData() or "full"),
+            "background_alpha": round(self.full_slider.value() / 100.0, 3),
+            "minimal_alpha": round(self.minimal_slider.value() / 100.0, 3),
+            "refresh_seconds": int(self.interval_combo.currentData() or 10),
+            "always_on_top": self.top_check.isChecked(),
+            "autostart": self.autostart_check.isChecked(),
+            "offhours_reference": self.offhours_check.isChecked(),
+            "auto_check_updates": self.auto_update_check.isChecked(),
+            "proxy_url": self.proxy_edit.text().strip(),
+        }

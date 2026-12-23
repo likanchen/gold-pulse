@@ -11,7 +11,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -19,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -35,6 +40,7 @@ MAX_UPDATE_BYTES = 250 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 600 * 1024 * 1024
 MAX_ZIP_MEMBERS = 5000
 CHECKSUM_ASSET_NAMES = ("SHA256SUMS.txt", "SHA256SUMS", "sha256sums.txt")
+RELEASE_SIGNATURE_SUFFIX = ".sig"
 ASSET_PATTERN = re.compile(r"^GoldPulse-portable-v([0-9][0-9A-Za-z.+-]*)\.zip$")
 SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 _ALLOWED_HOSTS = (
@@ -43,6 +49,35 @@ _ALLOWED_HOSTS = (
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 )
+UPDATE_PENDING_NAME = "pending_update.json"
+UPDATE_READY_NAME = "update_ready.json"
+UPDATE_RESULT_NAME = "update_result.json"
+APPLY_LOG_NAME = "apply_update.log"
+UPDATE_LOG_NAME = "goldpulse-update.log"
+MAX_UPDATE_LOG_BYTES = 256 * 1024
+MAX_SIGNATURE_BYTES = 8 * 1024
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex(
+    "3031300d060960864801650304020105000420"
+)
+
+
+def _load_public_key() -> tuple[int, int, str]:
+    """读取随包内置的更新签名公钥（只含公钥，不含私钥）。"""
+
+    path = Path(__file__).with_name("update_public_key.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        modulus = int(str(data["n"]), 16)
+        exponent = int(data["e"])
+        key_id = str(data.get("key_id") or "")
+        if modulus.bit_length() < 2048 or exponent < 3:
+            raise ValueError("weak key")
+        return modulus, exponent, key_id
+    except Exception:  # pragma: no cover - 打包缺失时拒绝验签
+        return 0, 0, ""
+
+
+UPDATE_PUBLIC_MODULUS, UPDATE_PUBLIC_EXPONENT, UPDATE_KEY_ID = _load_public_key()
 
 
 class UpdateError(RuntimeError):
@@ -65,6 +100,20 @@ class UpdateInfo:
     download_url: str
     size: int
     sha256: str
+    signature_url: str = ""
+    signature: bytes = b""
+
+
+@dataclass(slots=True)
+class UpdateNotice:
+    """下次启动时展示的一次性更新结果通知。"""
+
+    kind: str  # "success" | "failed"
+    title: str
+    message: str
+    target_version: str = ""
+    current_version: str = ""
+    log_path: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +179,56 @@ def sha256_file(path: Path, *, cancel_check: Callable[[], bool] | None = None) -
     return digest.hexdigest()
 
 
+def _verify_digest_signature(
+    digest: bytes,
+    signature: bytes,
+    *,
+    modulus: int | None = None,
+    exponent: int | None = None,
+) -> bool:
+    """校验 RSA PKCS#1 v1.5（SHA-256）签名；内置公钥，不信任更新包自带公钥。"""
+
+    n = UPDATE_PUBLIC_MODULUS if modulus is None else int(modulus)
+    e = UPDATE_PUBLIC_EXPONENT if exponent is None else int(exponent)
+    if n <= 0 or e <= 0 or len(digest) != 32 or not signature:
+        return False
+    size = (n.bit_length() + 7) // 8
+    if len(signature) != size:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= n:
+        return False
+    encoded = pow(value, e, n).to_bytes(size, "big")
+    tail = _SHA256_DIGEST_INFO_PREFIX + digest
+    if size < len(tail) + 11:
+        return False
+    expected = b"\x00\x01" + b"\xff" * (size - len(tail) - 3) + b"\x00" + tail
+    return hmac.compare_digest(encoded, expected)
+
+
+def verify_release_signature_file(
+    path: Path,
+    signature: bytes,
+    *,
+    modulus: int | None = None,
+    exponent: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> bool:
+    """校验文件内容的发布签名。"""
+
+    if not signature:
+        return False
+    try:
+        digest = bytes.fromhex(sha256_file(Path(path), cancel_check=cancel_check))
+    except UpdateError:
+        raise
+    except OSError:
+        return False
+    return _verify_digest_signature(
+        digest, signature, modulus=modulus, exponent=exponent
+    )
+
+
 def find_sha256_for_asset(text: str, asset_name: str) -> str:
     """从 SHA256SUMS 文本中查找指定文件名对应的 SHA-256。"""
 
@@ -157,15 +256,23 @@ def _validate_url(url: str) -> None:
         raise UpdateError("更新地址不是受信任的 GitHub HTTPS 地址")
 
 
-def _http_open(url: str, timeout: float):
+def _http_open(
+    url: str,
+    timeout: float,
+    *,
+    headers: dict[str, str] | None = None,
+):
     _validate_url(url)
+    request_headers = {
+        "User-Agent": f"{UPDATE_USER_AGENT}/{_current_version()}",
+        "Accept": "application/vnd.github+json, application/octet-stream, */*",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if headers:
+        request_headers.update(headers)
     request = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": f"{UPDATE_USER_AGENT}/{_current_version()}",
-            "Accept": "application/vnd.github+json, application/octet-stream, */*",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        headers=request_headers,
     )
     return urllib.request.urlopen(request, timeout=timeout)
 
@@ -181,6 +288,31 @@ def _http_get_text(url: str, timeout: float = 8.0) -> str:
     if len(raw) > MAX_RELEASE_JSON_BYTES:
         raise UpdateError("GitHub 响应过大")
     return raw.decode("utf-8", errors="replace")
+
+
+def _http_get_text_conditional(
+    url: str, timeout: float, etag: str
+) -> tuple[str | None, str]:
+    """带 If-None-Match 的 GET；304 返回 (None, 原 ETag)。"""
+
+    headers = {"If-None-Match": etag} if etag else None
+    try:
+        with _http_open(url, timeout, headers=headers) as response:
+            new_etag = (
+                response.headers.get("ETag", "") if hasattr(response, "headers") else ""
+            )
+            raw = response.read(MAX_RELEASE_JSON_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return None, etag
+        raise UpdateError(f"GitHub 返回 HTTP {exc.code}") from exc
+    except UpdateError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise UpdateError(f"无法连接 GitHub：{exc}") from exc
+    if len(raw) > MAX_RELEASE_JSON_BYTES:
+        raise UpdateError("GitHub 响应过大")
+    return raw.decode("utf-8", errors="replace"), new_etag
 
 
 def _current_version() -> str:
@@ -227,6 +359,23 @@ def _checksum_asset_url(payload: dict) -> str | None:
     return None
 
 
+def _signature_asset_url(payload: dict, asset_name: str) -> str | None:
+    expected = asset_name + RELEASE_SIGNATURE_SUFFIX
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return None
+    for asset in assets:
+        if (
+            isinstance(asset, dict)
+            and asset.get("name") == expected
+            and isinstance(asset.get("browser_download_url"), str)
+        ):
+            url = asset["browser_download_url"]
+            _validate_url(url)
+            return url
+    return None
+
+
 def parse_release_payload(payload: object) -> UpdateInfo:
     """把 GitHub release JSON 解析成 UpdateInfo（sha256 可能为空，稍后由校验文件补齐）。"""
 
@@ -249,6 +398,11 @@ def parse_release_payload(payload: object) -> UpdateInfo:
     html_url = payload.get("html_url")
     if not isinstance(html_url, str) or not html_url.startswith("https://github.com/"):
         html_url = RELEASES_PAGE_URL
+    signature_url = ""
+    try:
+        signature_url = _signature_asset_url(payload, str(asset["name"])) or ""
+    except UpdateError:
+        raise
     return UpdateInfo(
         tag=tag,
         version=version,
@@ -260,16 +414,31 @@ def parse_release_payload(payload: object) -> UpdateInfo:
         download_url=str(asset.get("browser_download_url") or asset.get("url")),
         size=int(asset.get("size") or 0) if isinstance(asset.get("size"), int) else 0,
         sha256=digest,
+        signature_url=signature_url,
     )
 
 
 def fetch_latest_update(
-    current_version: str, *, timeout: float = 8.0
+    current_version: str,
+    *,
+    timeout: float = 8.0,
+    etag: str | None = None,
+    state: dict | None = None,
 ) -> UpdateInfo | None:
-    """查询最新正式 Release；没有更新返回 None，有则补齐 SHA-256 后返回。"""
+    """查询最新正式 Release；没有更新返回 None，有则补齐 SHA-256 与签名后返回。"""
 
     try:
-        payload = json.loads(_http_get_text(RELEASES_API_URL, timeout))
+        if etag is None:
+            text = _http_get_text(RELEASES_API_URL, timeout)
+        else:
+            text, new_etag = _http_get_text_conditional(
+                RELEASES_API_URL, timeout, etag
+            )
+            if state is not None:
+                state["etag"] = new_etag
+            if text is None:
+                return None
+        payload = json.loads(text)
     except UpdateError:
         raise
     except json.JSONDecodeError as exc:
@@ -277,20 +446,38 @@ def fetch_latest_update(
     info = parse_release_payload(payload)
     if not is_newer_version(info.version, current_version):
         return None
-    if info.sha256:
-        return info
-    checksum_url = _checksum_asset_url(payload)
-    if not checksum_url:
-        raise UpdateError("发布资源缺少 SHA256 校验值，已拒绝自动更新")
-    _validate_url(checksum_url)
+    if not info.sha256:
+        checksum_url = _checksum_asset_url(payload)
+        if not checksum_url:
+            raise UpdateError("发布资源缺少 SHA256 校验值，已拒绝自动更新")
+        _validate_url(checksum_url)
+        try:
+            checksum_text = _http_get_text(checksum_url, timeout)
+        except UpdateError as exc:
+            raise UpdateError(f"无法读取 SHA256SUMS.txt：{exc}") from exc
+        digest = find_sha256_for_asset(checksum_text, info.asset_name)
+        if not digest:
+            raise UpdateError("SHA256SUMS.txt 中没有找到更新包校验值")
+        info = replace(info, sha256=digest)
+    signature_url = info.signature_url
+    if not signature_url:
+        raise UpdateError("发布资源缺少更新包签名文件（.zip.sig），已拒绝自动更新")
+    _validate_url(signature_url)
     try:
-        checksum_text = _http_get_text(checksum_url, timeout)
+        signature_text = _http_get_text(signature_url, timeout)
     except UpdateError as exc:
-        raise UpdateError(f"无法读取 SHA256SUMS.txt：{exc}") from exc
-    digest = find_sha256_for_asset(checksum_text, info.asset_name)
-    if not digest:
-        raise UpdateError("SHA256SUMS.txt 中没有找到更新包校验值")
-    return replace(info, sha256=digest)
+        raise UpdateError(f"无法读取更新包签名：{exc}") from exc
+    if len(signature_text) > MAX_SIGNATURE_BYTES:
+        raise UpdateError("更新包签名文件过大")
+    try:
+        signature = base64.b64decode(
+            "".join(signature_text.split()), validate=True
+        )
+    except (binascii.Error, ValueError) as exc:
+        raise UpdateError("更新包签名文件格式无效") from exc
+    if not signature:
+        raise UpdateError("更新包签名文件为空")
+    return replace(info, signature=signature, signature_url=signature_url)
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +556,10 @@ def download_update(
         actual = sha256_file(part_path, cancel_check=cancel_check)
         if actual.lower() != update.sha256.lower():
             raise UpdateError("更新包 SHA-256 校验失败，已删除下载文件")
+        if not verify_release_signature_file(
+            part_path, update.signature, cancel_check=cancel_check
+        ):
+            raise UpdateError("更新包数字签名校验失败，已删除下载文件")
         verify_update_zip(part_path, expected_sha256=update.sha256)
         os.replace(part_path, final_path)
         return final_path
@@ -398,8 +589,13 @@ def _validate_zip_member_names(names: list[str]) -> None:
         raise UpdateError("更新包内缺少 _internal 运行文件")
 
 
-def verify_update_zip(path: Path, *, expected_sha256: str | None = None) -> str:
-    """校验更新包 SHA-256、ZIP 完整性、目录结构与体积；返回实际 SHA-256。"""
+def verify_update_zip(
+    path: Path,
+    *,
+    expected_sha256: str | None = None,
+    signature: bytes | None = None,
+) -> str:
+    """校验更新包 SHA-256、发布签名、ZIP 完整性、目录结构与体积；返回实际 SHA-256。"""
 
     path = Path(path)
     if not path.is_file():
@@ -414,6 +610,8 @@ def verify_update_zip(path: Path, *, expected_sha256: str | None = None) -> str:
             raise UpdateError("更新包 SHA-256 校验失败")
     else:
         actual = sha256_file(path)
+    if signature is not None and not verify_release_signature_file(path, signature):
+        raise UpdateError("更新包数字签名校验失败")
     try:
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
@@ -531,11 +729,21 @@ $parent = Split-Path -Parent $install
 $old = $install + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
 $log = Join-Path $parent 'goldpulse-update.log'
 $localLog = Join-Path $PSScriptRoot 'apply_update.log'
+$updatesDir = Split-Path -Parent $stage
+$readyFile = Join-Path $updatesDir 'update_ready.json'
+$resultFile = Join-Path $updatesDir 'update_result.json'
 function Write-UpdateLog {{
   param([string]$Message)
   $line = '[' + (Get-Date -Format s) + '] ' + $Message
   try {{ Add-Content -LiteralPath $localLog -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
   try {{ Add-Content -LiteralPath $log -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
+}}
+function Write-UpdateResult {{
+  param([string]$Status, [string]$Message)
+  try {{
+    $payload = @{{ status = $Status; message = $Message; time = (Get-Date -Format s) }} | ConvertTo-Json -Compress
+    Set-Content -LiteralPath $resultFile -Value $payload -Encoding UTF8 -ErrorAction Stop
+  }} catch {{}}
 }}
 function Move-WithRetry {{
   param([string]$Source, [string]$Destination, [int]$Attempts = 40)
@@ -578,6 +786,8 @@ try {{
     }}
     throw
   }}
+  if (Test-Path -LiteralPath $readyFile) {{ Remove-Item -LiteralPath $readyFile -Force -ErrorAction SilentlyContinue }}
+  if (Test-Path -LiteralPath $resultFile) {{ Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue }}
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = Join-Path $install $exeName
   $psi.WorkingDirectory = $install
@@ -585,7 +795,14 @@ try {{
   $newProc = [System.Diagnostics.Process]::Start($psi)
   if ($null -eq $newProc) {{ throw 'failed to start new version' }}
   Write-UpdateLog ('started new pid ' + $newProc.Id)
-  Start-Sleep -Seconds 3
+  $ready = $false
+  $readyDeadline = (Get-Date).AddSeconds(12)
+  while ((Get-Date) -lt $readyDeadline) {{
+    Start-Sleep -Milliseconds 250
+    $newProc.Refresh()
+    if ($newProc.HasExited) {{ break }}
+    if (Test-Path -LiteralPath $readyFile) {{ $ready = $true; break }}
+  }}
   $newProc.Refresh()
   if ($newProc.HasExited) {{
     if (Test-Path -LiteralPath $old) {{
@@ -594,10 +811,13 @@ try {{
     }}
     throw 'new version exited during startup; restored previous version'
   }}
+  if ($ready) {{ Write-UpdateLog 'new version ready' }} else {{ Write-UpdateLog 'warning: ready marker not seen; new process alive' }}
   $oldRemoved = $true
   if (Test-Path -LiteralPath $old) {{ $oldRemoved = Remove-WithRetry -Target $old }}
+  Write-UpdateResult 'ok' 'update installed'
   Write-UpdateLog ('update ok; oldRemoved=' + $oldRemoved)
 }} catch {{
+  Write-UpdateResult 'failed' ([string]$_)
   Write-UpdateLog ('update failed: ' + $_)
   if (Test-Path -LiteralPath $old) {{
     if (Test-Path -LiteralPath $install) {{ [void](Remove-WithRetry -Target $install) }}
@@ -643,6 +863,181 @@ def launch_update_installer(script_path: Path, *, powershell: str | None = None)
     )
 
 
+def _updates_dir(store_home: Path) -> Path:
+    return Path(store_home) / "updates"
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def write_pending_update(
+    store_home: Path, from_version: str, target_version: str, asset_name: str
+) -> Path:
+    """记录“正在升级到目标版本”，供新版本或回滚后的旧版本启动时识别。"""
+
+    updates = _updates_dir(store_home)
+    for name in (UPDATE_READY_NAME, UPDATE_RESULT_NAME):
+        try:
+            (updates / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    pending = updates / UPDATE_PENDING_NAME
+    _write_json_atomic(
+        pending,
+        {
+            "from_version": str(from_version),
+            "target_version": str(target_version),
+            "asset": str(asset_name),
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        },
+    )
+    return pending
+
+
+def mark_update_ready(store_home: Path, version: str) -> Path:
+    """新版本成功启动后写入标记，安装脚本据此确认升级成功。"""
+
+    ready = _updates_dir(store_home) / UPDATE_READY_NAME
+    _write_json_atomic(
+        ready,
+        {
+            "version": str(version),
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        },
+    )
+    return ready
+
+
+def consume_update_notice(store_home: Path, current_version: str) -> UpdateNotice | None:
+    """启动时消费一次性更新结果：成功提示或失败说明。"""
+
+    updates = _updates_dir(store_home)
+    pending = updates / UPDATE_PENDING_NAME
+    result_path = updates / UPDATE_RESULT_NAME
+    ready_path = updates / UPDATE_READY_NAME
+    log_path = str(updates / APPLY_LOG_NAME)
+    if not pending.is_file():
+        for stale in (result_path, ready_path):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
+    try:
+        data = json.loads(pending.read_text(encoding="utf-8"))
+        target = str(data.get("target_version") or "")
+    except (OSError, ValueError, TypeError):
+        target = ""
+    result: dict = {}
+    try:
+        loaded = json.loads(result_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            result = loaded
+    except (OSError, ValueError, TypeError):
+        result = {}
+    for path in (pending, result_path, ready_path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if target == str(current_version):
+        return UpdateNotice(
+            kind="success",
+            title="更新完成",
+            message=f"金脉已更新到 v{current_version}。",
+            target_version=target,
+            current_version=str(current_version),
+            log_path=log_path,
+        )
+    message = (
+        f"更新到 v{target or '新版本'} 未完成，当前仍为 v{current_version}。"
+    )
+    if result.get("status") == "failed" and result.get("message"):
+        message += f"\n原因：{result['message']}"
+    message += f"\n\n更新日志：{log_path}"
+    if target:
+        message += "\n可手动下载最新便携包覆盖安装（配置会保留）。"
+    return UpdateNotice(
+        kind="failed",
+        title="更新未完成",
+        message=message,
+        target_version=target,
+        current_version=str(current_version),
+        log_path=log_path,
+    )
+
+
+def cleanup_update_artifacts(
+    store_home: Path,
+    install_dir: Path | None = None,
+    *,
+    keep_zips: int = 1,
+    max_log_bytes: int = MAX_UPDATE_LOG_BYTES,
+    old_backup_age_seconds: float = 3600.0,
+) -> list[str]:
+    """清理更新临时目录、旧下载包、过期备份与超大日志；返回清理说明。"""
+
+    removed: list[str] = []
+    updates = _updates_dir(store_home)
+    if not updates.is_dir():
+        return removed
+    for stage in updates.glob("stage-v*"):
+        if stage.is_dir():
+            shutil.rmtree(stage, ignore_errors=True)
+            removed.append(f"stage:{stage.name}")
+    for part in updates.glob("*.part"):
+        try:
+            part.unlink(missing_ok=True)
+            removed.append(f"part:{part.name}")
+        except OSError:
+            pass
+    zips = sorted(
+        (
+            path
+            for path in updates.glob("GoldPulse-portable-v*.zip")
+            if path.is_file()
+        ),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for old_zip in zips[max(0, int(keep_zips)) :]:
+        try:
+            old_zip.unlink(missing_ok=True)
+            removed.append(f"zip:{old_zip.name}")
+        except OSError:
+            pass
+    logs = [updates / APPLY_LOG_NAME]
+    install_path = Path(install_dir) if install_dir is not None else None
+    if install_path is not None:
+        logs.append(install_path.parent / UPDATE_LOG_NAME)
+    for log_path in logs:
+        try:
+            if log_path.is_file() and log_path.stat().st_size > max_log_bytes:
+                backup = log_path.with_name(log_path.name + ".1")
+                backup.unlink(missing_ok=True)
+                os.replace(log_path, backup)
+                removed.append(f"rotate:{log_path.name}")
+        except OSError:
+            pass
+    if install_path is not None:
+        now = time.time()
+        for backup in install_path.parent.glob(install_path.name + ".old-*"):
+            if not backup.is_dir():
+                continue
+            try:
+                if now - backup.stat().st_mtime < old_backup_age_seconds:
+                    continue
+            except OSError:
+                continue
+            shutil.rmtree(backup, ignore_errors=True)
+            removed.append(f"backup:{backup.name}")
+    return removed
+
+
 def install_downloaded_update(
     zip_path: Path,
     update: UpdateInfo,
@@ -660,7 +1055,9 @@ def install_downloaded_update(
     if not can_self_update(install_dir):
         return False, "安装目录不可写或不是完整便携版，请手动下载并解压更新包。"
     try:
-        verify_update_zip(zip_path, expected_sha256=update.sha256)
+        verify_update_zip(
+            zip_path, expected_sha256=update.sha256, signature=update.signature
+        )
     except UpdateError as exc:
         return False, str(exc)
     stage_root = Path(store_home) / "updates" / f"stage-v{update.version}"
@@ -681,8 +1078,24 @@ def install_downloaded_update(
     except OSError as exc:
         return False, f"无法写入更新脚本：{exc}"
     if launch:
+        updates_dir = stage_root.parent
+        for stale_name in (UPDATE_READY_NAME, UPDATE_RESULT_NAME):
+            try:
+                (updates_dir / stale_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            write_pending_update(
+                store_home, _current_version(), update.version, update.asset_name
+            )
+        except OSError as exc:
+            return False, f"无法记录更新状态：{exc}"
         try:
             launch_update_installer(script_path)
         except Exception as exc:  # noqa: BLE001
+            try:
+                (updates_dir / UPDATE_PENDING_NAME).unlink(missing_ok=True)
+            except OSError:
+                pass
             return False, f"无法启动更新程序：{exc}"
     return True, str(script_path)

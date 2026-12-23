@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -24,36 +26,68 @@ from goldpulse.updater import (  # noqa: E402
     UpdateInfo,
     build_update_script,
     can_self_update,
+    cleanup_update_artifacts,
+    consume_update_notice,
     download_update,
     extract_update_zip,
     fetch_latest_update,
     find_sha256_for_asset,
     is_newer_version,
+    mark_update_ready,
     parse_release_payload,
     parse_version,
+    verify_release_signature_file,
     verify_update_zip,
+    write_pending_update,
 )
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
 ASSET = "GoldPulse-portable-v2.0.0.zip"
 ASSET_URL = "https://github.com/likanchen/gold-pulse/releases/download/v2.0.0/" + ASSET
+TEST_RSA_N = (
+    0x9D5B73A6385DC13998E2205BBB00415023C7EFC7BCAF36219E5DFF463067278638A238249BF020884C1E2200F241980DD41FA11232B2D3977E7424C8D737C123
+)
+TEST_RSA_E = 65537
+TEST_RSA_D = (
+    0x3953CBFA4EA6B97286643B6DAFDF13EC625CC0DA7FBF45755200E4B36986EB3AC4AA478919E61E1E780497D796F426FC03495938BFDAF1BDC205C8634CFEE9C1
+)
+_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
 def make_zip_bytes(with_exe: bool = True, traversal: bool = False) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        def add(name: str, data: bytes) -> None:
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, data)
+
         if with_exe:
-            archive.writestr("GoldPulse/GoldPulse.exe", b"new-exe")
-        archive.writestr("GoldPulse/_internal/python311.dll", b"runtime")
-        archive.writestr("GoldPulse/README.md", "新版说明")
+            add("GoldPulse/GoldPulse.exe", b"new-exe")
+        add("GoldPulse/_internal/python311.dll", b"runtime")
+        add("GoldPulse/README.md", "新版说明".encode("utf-8"))
         if traversal:
-            archive.writestr("../evil.txt", b"evil")
+            add("../evil.txt", b"evil")
     return buffer.getvalue()
 
 
+def sign_for_test(data: bytes) -> bytes:
+    digest = hashlib.sha256(data).digest()
+    tail = _SHA256_DIGEST_INFO + digest
+    size = (TEST_RSA_N.bit_length() + 7) // 8
+    encoded = b"\x00\x01" + b"\xff" * (size - len(tail) - 3) + b"\x00" + tail
+    signature = pow(int.from_bytes(encoded, "big"), TEST_RSA_D, TEST_RSA_N)
+    return signature.to_bytes(size, "big")
+
+
+TEST_SIGNATURE = sign_for_test(make_zip_bytes())
+SIG_TEXT = base64.b64encode(TEST_SIGNATURE).decode("ascii")
+
+
 def make_update(*, sha: str = SHA_A, name: str = ASSET, url: str = ASSET_URL,
-                size: int = 0) -> UpdateInfo:
+                size: int = 0, signature: bytes = TEST_SIGNATURE) -> UpdateInfo:
     return UpdateInfo(
         tag="v2.0.0",
         version="2.0.0",
@@ -65,6 +99,7 @@ def make_update(*, sha: str = SHA_A, name: str = ASSET, url: str = ASSET_URL,
         download_url=url,
         size=size,
         sha256=sha,
+        signature=signature,
     )
 
 
@@ -92,6 +127,16 @@ def make_payload(*, version: str = "2.0.0", digest: str | None = "sha256:" + SHA
                 ),
             }
         )
+    assets.append(
+        {
+            "name": f"GoldPulse-portable-v{version}.zip.sig",
+            "size": 128,
+            "browser_download_url": (
+                f"https://github.com/likanchen/gold-pulse/releases/download/v{version}/"
+                f"GoldPulse-portable-v{version}.zip.sig"
+            ),
+        }
+    )
     return {
         "tag_name": f"v{version}",
         "name": f"GoldPulse v{version}",
@@ -119,6 +164,23 @@ class FakeResponse:
         return False
 
 
+class KeyPatchedTestCase(unittest.TestCase):
+    """每个测试使用测试 RSA 公钥，避免依赖生产私钥。"""
+
+    def setUp(self):
+        self._key_patches = [
+            patch.object(updater, "UPDATE_PUBLIC_MODULUS", TEST_RSA_N),
+            patch.object(updater, "UPDATE_PUBLIC_EXPONENT", TEST_RSA_E),
+            patch.object(updater, "UPDATE_KEY_ID", "test-key"),
+        ]
+        for patcher in self._key_patches:
+            patcher.start()
+
+    def tearDown(self):
+        for patcher in reversed(self._key_patches):
+            patcher.stop()
+
+
 class VersionTests(unittest.TestCase):
     def test_parse_and_compare_versions(self):
         self.assertEqual(parse_version("v1.9.0"), ((1, 9, 0), None))
@@ -136,7 +198,7 @@ class VersionTests(unittest.TestCase):
         self.assertTrue(ASSET_PATTERN.match(ASSET))
 
 
-class ReleaseParsingTests(unittest.TestCase):
+class ReleaseParsingTests(KeyPatchedTestCase):
     def test_parse_release_payload_prefers_exact_asset_and_normalizes_digest(self):
         payload = make_payload()
         payload["assets"].insert(0, {"name": "notes.txt", "browser_download_url": "https://github.com/x/y"})
@@ -170,13 +232,21 @@ class ReleaseParsingTests(unittest.TestCase):
             parse_release_payload(no_asset)
 
     def test_fetch_latest_update_with_asset_digest(self):
-        with patch(
-            "goldpulse.updater._http_get_text", return_value=json.dumps(make_payload())
-        ) as http:
+        payload = make_payload()
+
+        def fake(url, timeout=8.0):
+            if url.endswith(".sig"):
+                return SIG_TEXT
+            self.assertEqual(url, RELEASES_API_URL)
+            return json.dumps(payload)
+
+        with patch("goldpulse.updater._http_get_text", side_effect=fake) as http:
             info = fetch_latest_update("1.9.0")
         self.assertIsNotNone(info)
         self.assertEqual(info.sha256, SHA_A)
-        http.assert_called_once_with(RELEASES_API_URL, 8.0)
+        self.assertTrue(info.signature)
+        http.assert_any_call(RELEASES_API_URL, 8.0)
+        self.assertEqual(http.call_count, 2)
 
     def test_fetch_latest_update_uses_sha256sums_fallback(self):
         payload = make_payload(digest=None, include_checksum_asset=True)
@@ -185,13 +255,15 @@ class ReleaseParsingTests(unittest.TestCase):
         def fake(url, timeout=8.0):
             if url == RELEASES_API_URL:
                 return json.dumps(payload)
+            if url.endswith(".sig"):
+                return SIG_TEXT
             self.assertTrue(url.endswith("SHA256SUMS.txt"))
             return checksum_text
 
         with patch("goldpulse.updater._http_get_text", side_effect=fake) as http:
             info = fetch_latest_update("1.9.0")
         self.assertEqual(info.sha256, SHA_B)
-        self.assertEqual(http.call_count, 2)
+        self.assertEqual(http.call_count, 3)
 
     def test_fetch_latest_update_requires_checksum_and_skips_when_current(self):
         payload = make_payload(digest=None, include_checksum_asset=False)
@@ -217,7 +289,7 @@ class ReleaseParsingTests(unittest.TestCase):
         self.assertEqual(find_sha256_for_asset(f"{SHA_B}  other.zip", ASSET), "")
 
 
-class DownloadAndZipTests(unittest.TestCase):
+class DownloadAndZipTests(KeyPatchedTestCase):
     def test_download_verifies_hash_reports_progress_and_replaces_target(self):
         data = make_zip_bytes()
         sha = hashlib.sha256(data).hexdigest()
@@ -313,7 +385,188 @@ class DownloadAndZipTests(unittest.TestCase):
             self.assertFalse((stage / "old.txt").exists())
 
 
-class InstallerHelperTests(unittest.TestCase):
+class SignatureAndNoticeTests(KeyPatchedTestCase):
+    def test_sign_release_tool_parses_pkcs1_and_pkcs8_and_signs(self):
+        from tools import sign_release
+
+        def der_len(length: int) -> bytes:
+            if length < 0x80:
+                return bytes([length])
+            raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+            return bytes([0x80 | len(raw)]) + raw
+
+        def der_int(value: int) -> bytes:
+            raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+            if raw[0] & 0x80:
+                raw = b"\x00" + raw
+            return b"\x02" + der_len(len(raw)) + raw
+
+        def der_seq(body: bytes) -> bytes:
+            return b"\x30" + der_len(len(body)) + body
+
+        def der_octet(body: bytes) -> bytes:
+            return b"\x04" + der_len(len(body)) + body
+
+        inner = der_seq(
+            der_int(0)
+            + der_int(TEST_RSA_N)
+            + der_int(TEST_RSA_E)
+            + der_int(TEST_RSA_D)
+        )
+        pkcs1_pem = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            + base64.b64encode(inner).decode("ascii")
+            + "\n-----END RSA PRIVATE KEY-----\n"
+        )
+        pkcs8_pem = (
+            "-----BEGIN PRIVATE KEY-----\n"
+            + base64.b64encode(der_seq(der_octet(inner))).decode("ascii")
+            + "\n-----END PRIVATE KEY-----\n"
+        )
+        for pem in (pkcs1_pem, pkcs8_pem):
+            modulus, exponent = sign_release.load_private_numbers(pem)
+            self.assertEqual(modulus, TEST_RSA_N)
+            self.assertEqual(exponent, TEST_RSA_D)
+            data = b"release payload"
+            signature = sign_release.sign_data(data, exponent, modulus)
+            self.assertTrue(
+                updater._verify_digest_signature(
+                    hashlib.sha256(data).digest(),
+                    signature,
+                    modulus=TEST_RSA_N,
+                    exponent=TEST_RSA_E,
+                )
+            )
+
+    def test_production_public_key_file_is_strong(self):
+        modulus, exponent, key_id = updater._load_public_key()
+        self.assertGreaterEqual(modulus.bit_length(), 3072)
+        self.assertEqual(exponent, 65537)
+        self.assertTrue(key_id)
+
+    def test_release_signature_accepts_valid_and_rejects_tampering(self):
+        data = make_zip_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ASSET
+            path.write_bytes(data)
+            self.assertTrue(verify_release_signature_file(path, TEST_SIGNATURE))
+            self.assertFalse(verify_release_signature_file(path, b""))
+            self.assertFalse(verify_release_signature_file(path, b"\x00" * 64))
+            path.write_bytes(data + b"tampered")
+            self.assertFalse(verify_release_signature_file(path, TEST_SIGNATURE))
+
+    def test_download_rejects_invalid_signature_and_cleans_up(self):
+        data = make_zip_bytes()
+        bad = sign_for_test(b"another file")
+        update = make_update(sha=hashlib.sha256(data).hexdigest(), size=len(data), signature=bad)
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "goldpulse.updater._http_open", return_value=FakeResponse(data)
+        ):
+            with self.assertRaises(UpdateError) as ctx:
+                download_update(update, Path(tmp))
+            self.assertIn("签名", str(ctx.exception))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_fetch_requires_signature_asset(self):
+        payload = make_payload()
+        payload["assets"] = [a for a in payload["assets"] if not a["name"].endswith(".sig")]
+        with patch(
+            "goldpulse.updater._http_get_text", return_value=json.dumps(payload)
+        ):
+            with self.assertRaises(UpdateError) as ctx:
+                fetch_latest_update("1.9.0")
+        self.assertIn("签名", str(ctx.exception))
+
+    def test_fetch_etag_not_modified_and_cache_update(self):
+        with patch(
+            "goldpulse.updater._http_get_text_conditional",
+            return_value=(None, "etag-old"),
+        ) as conditional:
+            state: dict = {}
+            info = fetch_latest_update(
+                "1.9.0", etag="etag-old", state=state
+            )
+        self.assertIsNone(info)
+        self.assertEqual(state["etag"], "etag-old")
+        conditional.assert_called_once_with(RELEASES_API_URL, 8.0, "etag-old")
+
+        payload = make_payload()
+        with patch(
+            "goldpulse.updater._http_get_text_conditional",
+            return_value=(json.dumps(payload), "etag-new"),
+        ), patch("goldpulse.updater._http_get_text", return_value=SIG_TEXT):
+            state = {}
+            info = fetch_latest_update("1.9.0", etag="etag-old", state=state)
+        self.assertIsNotNone(info)
+        self.assertEqual(state["etag"], "etag-new")
+        self.assertEqual(info.signature, TEST_SIGNATURE)
+
+    def test_pending_notice_success_failure_and_files_consumed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp)
+            write_pending_update(store, "1.0.0", "2.0.0", ASSET)
+            mark_update_ready(store, "2.0.0")
+            notice = consume_update_notice(store, "2.0.0")
+            self.assertIsNotNone(notice)
+            self.assertEqual(notice.kind, "success")
+            self.assertIn("2.0.0", notice.message)
+            self.assertFalse((store / "updates" / "pending_update.json").exists())
+            self.assertFalse((store / "updates" / "update_ready.json").exists())
+
+            write_pending_update(store, "1.0.0", "2.0.0", ASSET)
+            (store / "updates" / "update_result.json").write_text(
+                json.dumps({"status": "failed", "message": "signature failed"}),
+                encoding="utf-8",
+            )
+            notice = consume_update_notice(store, "1.0.0")
+            self.assertIsNotNone(notice)
+            self.assertEqual(notice.kind, "failed")
+            self.assertIn("1.0.0", notice.message)
+            self.assertIn("signature failed", notice.message)
+            self.assertFalse((store / "updates" / "pending_update.json").exists())
+            self.assertFalse((store / "updates" / "update_result.json").exists())
+            self.assertIsNone(consume_update_notice(store, "1.0.0"))
+
+    def test_cleanup_update_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "store"
+            updates = store / "updates"
+            updates.mkdir(parents=True)
+            (updates / "stage-v9.9.9").mkdir()
+            (updates / "GoldPulse-portable-v1.0.0.zip.part").write_bytes(b"part")
+            old_zip = updates / "GoldPulse-portable-v1.0.0.zip"
+            new_zip = updates / "GoldPulse-portable-v2.0.0.zip"
+            old_zip.write_bytes(b"old")
+            new_zip.write_bytes(b"new")
+            os.utime(old_zip, (1000, 1000))
+            os.utime(new_zip, (2000, 2000))
+            log = updates / "apply_update.log"
+            log.write_text("x" * 300, encoding="utf-8")
+            removed = cleanup_update_artifacts(
+                store, keep_zips=1, max_log_bytes=100
+            )
+            self.assertFalse((updates / "stage-v9.9.9").exists())
+            self.assertFalse((updates / "GoldPulse-portable-v1.0.0.zip.part").exists())
+            self.assertFalse(old_zip.exists())
+            self.assertTrue(new_zip.exists())
+            self.assertTrue((updates / "apply_update.log.1").exists())
+            self.assertFalse(log.exists())
+            self.assertTrue(any(item.startswith("stage:") for item in removed))
+            self.assertTrue(any(item.startswith("rotate:") for item in removed))
+
+    def test_script_contains_ready_result_and_logging_markers(self):
+        script = build_update_script(
+            Path("D:/Apps/GoldPulse"), Path("D:/Temp/updates/stage-v2"), 1234
+        )
+        self.assertIn("update_ready.json", script)
+        self.assertIn("update_result.json", script)
+        self.assertIn("Write-UpdateResult", script)
+        self.assertIn("new version ready", script)
+        self.assertIn("ready marker not seen", script)
+        self.assertIn("update failed", script)
+
+
+class InstallerHelperTests(KeyPatchedTestCase):
     def test_build_update_script_quotes_paths_and_has_rollback(self):
         script = build_update_script(
             Path("D:/Apps/O'Brien/GoldPulse"),

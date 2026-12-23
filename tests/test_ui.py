@@ -48,7 +48,11 @@ from goldpulse.widgets import (  # noqa: E402
     WINDOW_W,
 )
 from goldpulse.window import EDGE_SNAP_PX, snap_position_to_edges  # noqa: E402
-from goldpulse.updater import UpdateInfo  # noqa: E402
+from goldpulse.updater import (  # noqa: E402
+    UpdateInfo,
+    mark_update_ready,
+    write_pending_update,
+)
 
 
 def mock_snapshot(price: float = 779.0, source: str | None = None) -> Snapshot:
@@ -126,6 +130,20 @@ class FakeUpdateDialog:
     def exec(self) -> int:
         self.choice = self.choice_to_return
         return 1
+
+
+class FakeSettingsDialog:
+    values_to_return: dict = {}
+
+    def __init__(self, parent, settings) -> None:
+        self.parent = parent
+        self.settings = settings
+
+    def exec(self) -> int:
+        return 1
+
+    def values(self) -> dict:
+        return dict(self.values_to_return)
 
 
 SAMPLE_UPDATE = UpdateInfo(
@@ -1503,6 +1521,195 @@ class UiTests(unittest.TestCase):
         self.assertTrue(ctrl._download_cancel.is_set())
         fake_dialog.setLabelText.assert_called_with("正在取消下载…")
         ctrl._progress_dialog = None
+
+    def test_startup_update_notice_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp))
+            write_pending_update(store.home, "1.0.0", __version__, "GoldPulse-portable-x.zip")
+            mark_update_ready(store.home, __version__)
+            controller = GoldPulseController(
+                self.app, store=store, start_feed=False, show_window=True
+            )
+            try:
+                notice = controller._startup_update_notice
+                self.assertIsNotNone(notice)
+                self.assertEqual(notice.kind, "success")
+                with patch.object(controller, "_show_info") as show_info:
+                    controller._display_update_notice()
+                show_info.assert_called_once()
+                self.assertIn(__version__, show_info.call_args.args[1])
+            finally:
+                controller._shutdown()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp))
+            updates = store.home / "updates"
+            updates.mkdir(parents=True)
+            write_pending_update(store.home, "1.0.0", "99.99.99", "GoldPulse-portable-x.zip")
+            (updates / "update_result.json").write_text(
+                json.dumps({"status": "failed", "message": "installer failed"}),
+                encoding="utf-8",
+            )
+            controller = GoldPulseController(
+                self.app, store=store, start_feed=False, show_window=True
+            )
+            try:
+                notice = controller._startup_update_notice
+                self.assertIsNotNone(notice)
+                self.assertEqual(notice.kind, "failed")
+                self.assertIn("installer failed", notice.message)
+                with patch("goldpulse.app.QMessageBox.warning") as warning:
+                    controller._display_update_notice()
+                warning.assert_called_once()
+                self.assertIn("更新", warning.call_args.args[1])
+            finally:
+                controller._shutdown()
+
+    def test_ota_backoff_etag_skip_and_skip_dialog(self):
+        ctrl = self.controller
+        ctrl._update_check_etag = "etag-1"
+        ctrl._on_update_checked(None)
+        self.assertEqual(ctrl.settings.update_etag, "etag-1")
+        self.assertEqual(self.store.load().update_etag, "etag-1")
+        self.assertTrue(ctrl.settings.update_last_check)
+
+        ctrl.settings.update_failure_count = 0
+        ctrl._on_update_check_failed("boom")
+        self.assertEqual(ctrl.settings.update_failure_count, 1)
+        self.assertGreater(ctrl.settings.update_retry_at, time.time())
+        with patch.object(ctrl, "_start_update_check") as start:
+            ctrl._auto_check_updates()
+            start.assert_not_called()
+            ctrl.settings.update_retry_at = 0.0
+            ctrl._auto_check_updates()
+            start.assert_called_once_with(silent=True)
+
+        ctrl.tray = MagicMock()
+        ctrl.settings.update_skipped_version = "2.0.0"
+        ctrl._update_check_silent = True
+        ctrl._update_checking = True
+        ctrl._on_update_checked(SAMPLE_UPDATE)
+        ctrl.tray.showMessage.assert_not_called()
+        ctrl.settings.update_skipped_version = ""
+        ctrl._update_checking = True
+        ctrl._on_update_checked(SAMPLE_UPDATE)
+        ctrl.tray.showMessage.assert_called_once()
+
+        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
+                patch.object(ctrl, "_start_update_download") as download:
+            FakeUpdateDialog.choice_to_return = "skip"
+            ctrl._show_update_dialog()
+            download.assert_not_called()
+        self.assertEqual(ctrl.settings.update_skipped_version, "2.0.0")
+        self.assertEqual(self.store.load().update_skipped_version, "2.0.0")
+
+    def test_settings_center_applies_values_and_proxy(self):
+        ctrl = self.controller
+        env_names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+        saved = {name: os.environ.get(name) for name in env_names}
+        values = {
+            "display_mode": "minimal",
+            "background_alpha": 0.87,
+            "minimal_alpha": 0.35,
+            "refresh_seconds": 30,
+            "always_on_top": False,
+            "autostart": ctrl.settings.autostart,
+            "offhours_reference": ctrl.settings.offhours_reference,
+            "auto_check_updates": False,
+            "proxy_url": "http://127.0.0.1:7890",
+        }
+        FakeSettingsDialog.values_to_return = values
+        try:
+            with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
+                ctrl._on_settings_center_triggered()
+            self.assertEqual(ctrl.settings.display_mode, "minimal")
+            self.assertAlmostEqual(ctrl.settings.background_alpha, 0.87)
+            self.assertAlmostEqual(ctrl.settings.minimal_alpha, 0.35)
+            self.assertEqual(ctrl.settings.refresh_seconds, 30)
+            self.assertFalse(ctrl.settings.always_on_top)
+            self.assertFalse(ctrl.settings.auto_check_updates)
+            self.assertEqual(ctrl.settings.proxy_url, "http://127.0.0.1:7890")
+            self.assertTrue(ctrl.window._ghost)
+            self.assertAlmostEqual(ctrl.window.card._alpha, 0.35)
+            self.assertFalse(
+                bool(ctrl.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+            )
+            loaded = self.store.load()
+            self.assertEqual(loaded.display_mode, "minimal")
+            self.assertEqual(loaded.refresh_seconds, 30)
+            for name in env_names:
+                self.assertEqual(os.environ.get(name), "http://127.0.0.1:7890")
+            ctrl.settings.proxy_url = ""
+            ctrl._apply_proxy_env()
+            for name in env_names:
+                self.assertEqual(os.environ.get(name), saved[name])
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_settings_dialog_widget_roundtrip(self):
+        from goldpulse.dialogs import SettingsDialog as RealSettingsDialog
+
+        dialog = RealSettingsDialog(
+            None,
+            Settings(
+                display_mode="minimal",
+                background_alpha=0.9,
+                minimal_alpha=0.4,
+                refresh_seconds=15,
+                auto_check_updates=False,
+                proxy_url="https://proxy.example:8443",
+            ),
+        )
+        self.assertEqual(dialog.mode_combo.currentData(), "minimal")
+        self.assertEqual(dialog.full_slider.value(), 90)
+        self.assertEqual(dialog.minimal_slider.value(), 40)
+        self.assertEqual(dialog.interval_combo.currentData(), 15)
+        dialog.full_slider.setValue(93)
+        dialog.minimal_slider.setValue(25)
+        values = dialog.values()
+        self.assertEqual(values["background_alpha"], 0.93)
+        self.assertEqual(values["minimal_alpha"], 0.25)
+        self.assertFalse(values["auto_check_updates"])
+        self.assertEqual(values["proxy_url"], "https://proxy.example:8443")
+
+    def test_alert_snooze_blocks_trigger_until_cleared(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        ctrl.settings.alert_upper = 770.0
+        ctrl.settings.alert_lower = None
+        ctrl.settings.alert_percent = None
+        ctrl.settings.alert_repeat = True
+        ctrl.settings.alert_upper_latched = False
+        ctrl.settings.alert_history = []
+        ctrl._on_alert_snooze_1h()
+        self.assertTrue(ctrl._alert_snoozed())
+        self.assertFalse(ctrl._has_armed_alerts())
+        ctrl._check_alert()
+        self.assertEqual(ctrl.settings.alert_history, [])
+        ctrl._on_alert_snooze_clear()
+        self.assertFalse(ctrl._alert_snoozed())
+        self.assertTrue(ctrl._has_armed_alerts())
+        with patch.object(ctrl, "_apply_refresh_pacing"):
+            ctrl._check_alert()
+        self.assertTrue(ctrl.settings.alert_history)
+        self.assertEqual(ctrl.settings.alert_upper, 770.0)
+        self.assertTrue(ctrl.settings.alert_upper_latched)
+        self.assertEqual(self.store.load().alert_snooze_until, 0.0)
+
+    def test_calendar_fetch_from_github_updates_user_file(self):
+        ctrl = self.controller
+        bundled = (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
+        with patch.object(ctrl, "_fetch_remote_calendar_text", return_value=bundled), \
+                patch.object(ctrl, "_show_info") as show_info:
+            ctrl._on_fetch_calendar_triggered()
+        self.assertTrue((self.store.home / "holidays.json").is_file())
+        show_info.assert_called_once()
+        self.assertIn("休市日历已更新", show_info.call_args.args[0])
 
     def test_ghost_corner_position_stays_flush_after_restart(self):
         ctrl = self.controller

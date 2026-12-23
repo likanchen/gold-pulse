@@ -499,7 +499,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(s.y)
         self.assertTrue(s.always_on_top)
         self.assertTrue(s.locked)
-        self.assertIn(s.background_alpha, (0.70, 0.82, 0.92, 1.0))
+        self.assertAlmostEqual(s.background_alpha, 0.77)
         self.assertIn(s.refresh_seconds, (10, 15, 30, 60))
         self.assertFalse(s.autostart)
 
@@ -654,7 +654,7 @@ class SettingsTests(unittest.TestCase):
             }
         )
         self.assertEqual(explicit.display_mode, "minimal")
-        self.assertEqual(explicit.minimal_alpha, 0.4)
+        self.assertEqual(explicit.minimal_alpha, 0.43)
         self.assertEqual(explicit.background_alpha, 0.92)
 
         full_zero = Settings.from_dict(

@@ -1,6 +1,2 @@
-# 运行依赖
-PySide6>=6.5,<7
-
-# 打包/生成预览图时需要（运行 exe 不需要）
-pyinstaller>=6.0
-Pillow>=9.0
+# Runtime dependency (pinned)
+PySide6==6.5.1

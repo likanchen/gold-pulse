@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -47,6 +48,11 @@ class Settings:
     reference_params: dict[str, dict[str, float]] = field(default_factory=dict)
     long_holiday_recent: bool = True
     auto_check_updates: bool = True
+    update_skipped_version: str = ""
+    update_etag: str = ""
+    update_last_check: str = ""
+    update_failure_count: int = 0
+    update_retry_at: float = 0.0
     alert_upper: float | None = None
     alert_lower: float | None = None
     alert_percent: float | None = None
@@ -57,6 +63,8 @@ class Settings:
     alert_upper_latched: bool = False
     alert_lower_latched: bool = False
     alert_history: list[dict[str, Any]] = field(default_factory=list)
+    alert_snooze_until: float = 0.0
+    proxy_url: str = ""
 
     @classmethod
     def from_dict(cls, data: Any) -> "Settings":
@@ -79,7 +87,7 @@ class Settings:
             out.background_alpha = (
                 0.82
                 if legacy_minimal
-                else min(ALLOWED_ALPHAS, key=lambda a: abs(a - float(alpha)))
+                else round(min(1.0, max(0.70, float(alpha))), 3)
             )
         else:
             out.background_alpha = 0.82
@@ -94,8 +102,8 @@ class Settings:
             and not isinstance(minimal_alpha, bool)
             and math.isfinite(float(minimal_alpha))
         ):
-            out.minimal_alpha = min(
-                MINIMAL_ALPHAS, key=lambda a: abs(a - float(minimal_alpha))
+            out.minimal_alpha = round(
+                min(0.60, max(0.0, float(minimal_alpha))), 3
             )
         else:
             out.minimal_alpha = 0.0
@@ -153,6 +161,29 @@ class Settings:
             data.get("alert_lower_latched") is True and out.alert_lower is not None
         )
         out.alert_history = _sanitize_alert_history(data.get("alert_history"))
+        skipped = data.get("update_skipped_version")
+        if isinstance(skipped, str) and re.fullmatch(
+            r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?", skipped.strip()
+        ):
+            out.update_skipped_version = skipped.strip()[:32]
+        etag = data.get("update_etag")
+        if isinstance(etag, str):
+            out.update_etag = etag.strip()[:256]
+        last_check = data.get("update_last_check")
+        if isinstance(last_check, str):
+            out.update_last_check = last_check.strip()[:40]
+        failures = data.get("update_failure_count", 0)
+        if isinstance(failures, int) and not isinstance(failures, bool):
+            out.update_failure_count = min(20, max(0, failures))
+        for key in ("update_retry_at", "alert_snooze_until"):
+            value = _finite_number(data.get(key, 0.0))
+            if value is not None and value >= 0.0:
+                setattr(out, key, float(value))
+        proxy = data.get("proxy_url")
+        if isinstance(proxy, str):
+            text = proxy.strip()
+            if text.lower().startswith(("http://", "https://")) and len(text) <= 2048:
+                out.proxy_url = text
         return out
 
     def to_dict(self) -> dict[str, Any]:
