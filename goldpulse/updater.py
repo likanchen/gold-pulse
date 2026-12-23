@@ -329,6 +329,8 @@ def _download_stream(
                 handle.write(chunk)
                 if progress is not None:
                     progress(had, total)
+        if total > 0 and had != total:
+            raise UpdateError(f"更新下载不完整：收到 {had}/{total} 字节")
 
 
 def download_update(

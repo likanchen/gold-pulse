@@ -102,9 +102,11 @@ def make_payload(*, version: str = "2.0.0", digest: str | None = "sha256:" + SHA
 
 
 class FakeResponse:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, declared_length: int | None = None) -> None:
         self._stream = io.BytesIO(data)
-        self.headers = {"Content-Length": str(len(data))}
+        self.headers = {
+            "Content-Length": str(len(data) if declared_length is None else declared_length)
+        }
 
     def read(self, size: int = -1) -> bytes:
         return self._stream.read(size)
@@ -262,6 +264,14 @@ class DownloadAndZipTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(UpdateError):
                     download_update(bad, Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "goldpulse.updater._http_open",
+            return_value=FakeResponse(data, declared_length=len(data) + 100),
+        ):
+            with self.assertRaises(UpdateError) as ctx:
+                download_update(update, Path(tmp))
+            self.assertIn("不完整", str(ctx.exception))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_verify_zip_structure_hash_and_traversal(self):
         data = make_zip_bytes()
