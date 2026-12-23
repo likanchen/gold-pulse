@@ -39,8 +39,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.9.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.9.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.9.2\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.9.2.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -125,10 +125,12 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 1. **检查**：启动约 2.5 秒后（便携版且 `auto_check_updates` 开启）静默访问 `https://api.github.com/repos/likanchen/gold-pulse/releases/latest`；发现更高版本时托盘提示并在“更新 → 检查更新…”中显示版本。手动“检查更新…”会弹出对话框，展示当前版本、最新版本、更新说明、更新包大小和发布页入口。
 2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；优先使用 Release 资源的 `digest`，缺失时读取同 Release 的 `SHA256SUMS.txt`，两者都没有则拒绝更新。下载过程有进度条和取消按钮，上限 250 MB。
 3. **校验**：下载后必须通过 SHA-256 校验；ZIP 必须完整、顶层只有 `GoldPulse/`、包含 `GoldPulse.exe` 与 `_internal/`，拒绝路径穿越/危险文件类型；解压后再次确认可执行文件存在。
-4. **安装**：仅在打包版（PyInstaller 冻结运行）且安装目录可写时提供“下载并安装”。确认后程序退出，独立 PowerShell 脚本等待旧进程结束，将新文件换入安装目录并启动新版本；若新版本在 3 秒内退出会自动回滚旧目录。日志写入安装目录旁的 `goldpulse-update.log`，配置与缓存（`%APPDATA%\GoldPulse`）不变。安装目录不可写或源码运行模式只提供“打开发布页/手动解压”。
+4. **安装**：仅在打包版（PyInstaller 冻结运行）且安装目录可写时提供“下载并安装”。确认后程序退出，独立 PowerShell 脚本从脚本目录启动并切换到系统临时目录（避免锁住安装目录），等待旧进程结束，将新文件换入安装目录并启动新版本；若新版本在 3 秒内退出会自动回滚旧目录，目录移动/清理遇到短暂占用会在约 10 秒内重试。日志写入 `%APPDATA%\GoldPulse\updates\apply_update.log`，并尝试写入安装目录旁的 `goldpulse-update.log`；配置与缓存（`%APPDATA%\GoldPulse`）不变。安装目录不可写或源码运行模式只提供“打开发布页/手动解压”。
 5. **配置**：`settings.json` 的 `auto_check_updates`（默认 `true`）控制启动时自动检查；“更新 → 打开发布页”可随时打开 Releases。更新包和技术细节见 `goldpulse/updater.py`。
 
 > 自动更新是免交互覆盖程序文件的能力，只从固定仓库 `likanchen/gold-pulse` 的 GitHub Release 下载并强制 SHA-256 校验；不会在程序里保存 GitHub 令牌。若网络不可达或 API 限流，手动检查会显示错误信息，自动检查只写日志/不打断使用。
+
+> **v1.9.0 / v1.9.1 用户注意**：这两个版本的更新脚本存在启动参数与工作目录问题，更新时会直接退出而无法自动替换。请手动下载 v1.9.2 便携包解压覆盖一次（`settings.json`/缓存保留），之后版本即可正常使用 OTA 自动安装。
 
 ## 设置与文件位置
 
@@ -166,7 +168,7 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 py -3 -m unittest discover -s tests -v
 ```
 
-共 132 个测试，覆盖：
+共 134 个测试，覆盖：
 
 - 交易时段边界、节假日兜底与状态判断、holidays.json 校验/覆盖/过期；
 - AU9999 快照/分时解析、价格单位换算、交易日滚动、高低价补全；
@@ -194,7 +196,7 @@ py -3 -m unittest discover -s tests -v
 - 贴边吸附/缩放与模式切换保持贴边、多屏几何坐标辅助函数；精简模式贴右下角的窗口重启后保持贴边；
 - 休市/周末 30/60 秒节流、到价提醒 10 秒保底、隐藏时有提醒继续检测；
 - 诊断信息字段与剪贴板复制、菜单分组、参考参数对话框与提醒对话框；
-- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、便携版更新脚本（路径转义/回滚）、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调与诊断字段；
+- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、便携版更新脚本（路径转义/切换工作目录/回滚）、启动参数与脚本目录、真实 PowerShell 执行脚本回归、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调与诊断字段；
 - 始终置顶、位置锁定、显示/隐藏与轮询暂停。
 
 ## 重新打包
@@ -206,8 +208,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会创建本地的 `.venv`（复用系统已安装的 PySide6，仅额外安装 PyInstaller），运行测试，然后产出：
 
-- `dist-portable-v1.9.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.9.1.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.9.2\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.9.2.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，快速确认打包产物能正确加载界面、切换显示模式、两套不透明度菜单互斥且精简背景透明度生效，确认随包 `holidays.json` 已正确载入并检查 OTA 配置；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。普通使用不需要该参数。
@@ -248,6 +250,16 @@ gold-pulse/
 ```
 
 ## 更新记录
+
+### v1.9.2
+
+- 修复 OTA 点击更新后程序退出但未替换的问题：
+  - `launch_update_installer` 不再使用 `DETACHED_PROCESS`（该标志下 Windows PowerShell 会直接退出而不执行脚本），改用 `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`，并新增真实 PowerShell 启动执行回归测试。
+  - 更新脚本改用 .NET `Process.Start`（`UseShellExecute = $false`）启动新版本，避免 PowerShell `Start-Process` 在隐藏/非交互环境下挂起导致无法继续检测和记录结果。
+  - 脚本以脚本目录启动并立即 `Set-Location` 到系统临时目录，避免因继承安装目录作为工作目录而导致 `Move-Item` 报“目录正在使用”；目录移动/清理加入短暂锁定重试。
+  - 等待旧进程退出改为带超时的轮询；新版本启动失败回滚前会确认清理目标目录，避免把旧目录嵌套进新目录。
+  - 更新日志同时写入 `<更新脚本目录>\apply_update.log` 与安装目录旁的 `goldpulse-update.log`。
+- 共 134 项测试通过；更换旧版 v1.9.0/v1.9.1 的自动安装逻辑需要用户手动下载 v1.9.2 一次（旧版本自身生成的脚本仍是修复前的脚本）。
 
 ### v1.9.1
 

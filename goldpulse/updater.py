@@ -530,38 +530,80 @@ $waitPid = {int(wait_pid)}
 $parent = Split-Path -Parent $install
 $old = $install + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
 $log = Join-Path $parent 'goldpulse-update.log'
+$localLog = Join-Path $PSScriptRoot 'apply_update.log'
+function Write-UpdateLog {{
+  param([string]$Message)
+  $line = '[' + (Get-Date -Format s) + '] ' + $Message
+  try {{ Add-Content -LiteralPath $localLog -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
+  try {{ Add-Content -LiteralPath $log -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
+}}
+function Move-WithRetry {{
+  param([string]$Source, [string]$Destination, [int]$Attempts = 40)
+  for ($i = 0; $i -lt $Attempts; $i++) {{
+    try {{ Move-Item -LiteralPath $Source -Destination $Destination -ErrorAction Stop; return }}
+    catch {{
+      if ($i -eq ($Attempts - 1)) {{ throw }}
+      Start-Sleep -Milliseconds 250
+    }}
+  }}
+}}
+function Remove-WithRetry {{
+  param([string]$Target, [int]$Attempts = 20)
+  for ($i = 0; $i -lt $Attempts; $i++) {{
+    if (-not (Test-Path -LiteralPath $Target)) {{ return $true }}
+    try {{ Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction Stop; return $true }} catch {{}}
+    Start-Sleep -Milliseconds 250
+  }}
+  return -not (Test-Path -LiteralPath $Target)
+}}
 try {{
-  Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format s) + "] waiting for pid " + $waitPid) -Encoding UTF8
-  $proc = Get-Process -Id $waitPid -ErrorAction SilentlyContinue
-  if ($proc) {{ Wait-Process -Id $waitPid -Timeout 90 -ErrorAction SilentlyContinue }}
+  # 关键：脚本不能以安装目录作为工作目录，否则 Windows 会以“目录正在使用”拒绝重命名。
+  Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+  Write-UpdateLog ('waiting for pid ' + $waitPid + '; install=' + $install)
+  $deadline = (Get-Date).AddSeconds(90)
+  while ((Get-Date) -lt $deadline) {{
+    if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 200
+  }}
+  if (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) {{ throw 'old process did not exit within 90s' }}
   Start-Sleep -Milliseconds 500
   $stageApp = Join-Path $stage 'GoldPulse'
   if (-not (Test-Path -LiteralPath (Join-Path $stageApp $exeName))) {{ throw 'staged app is incomplete' }}
-  if (Test-Path -LiteralPath $install) {{ Move-Item -LiteralPath $install -Destination $old }}
+  if (Test-Path -LiteralPath $install) {{ Move-WithRetry -Source $install -Destination $old }}
   try {{
-    Move-Item -LiteralPath $stageApp -Destination $install
+    Move-WithRetry -Source $stageApp -Destination $install
   }} catch {{
     if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $install)) {{
-      Move-Item -LiteralPath $old -Destination $install
+      Move-WithRetry -Source $old -Destination $install
     }}
     throw
   }}
-  $newProc = Start-Process -FilePath (Join-Path $install $exeName) -WorkingDirectory $install -PassThru
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = Join-Path $install $exeName
+  $psi.WorkingDirectory = $install
+  $psi.UseShellExecute = $false
+  $newProc = [System.Diagnostics.Process]::Start($psi)
+  if ($null -eq $newProc) {{ throw 'failed to start new version' }}
+  Write-UpdateLog ('started new pid ' + $newProc.Id)
   Start-Sleep -Seconds 3
+  $newProc.Refresh()
   if ($newProc.HasExited) {{
     if (Test-Path -LiteralPath $old) {{
-      if (Test-Path -LiteralPath $install) {{ Remove-Item -LiteralPath $install -Recurse -Force -ErrorAction SilentlyContinue }}
-      Move-Item -LiteralPath $old -Destination $install
+      if (Test-Path -LiteralPath $install) {{ [void](Remove-WithRetry -Target $install) }}
+      if (-not (Test-Path -LiteralPath $install)) {{ Move-WithRetry -Source $old -Destination $install }}
     }}
     throw 'new version exited during startup; restored previous version'
   }}
-  if (Test-Path -LiteralPath $old) {{ Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }}
-  Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format s) + "] update ok") -Encoding UTF8
+  $oldRemoved = $true
+  if (Test-Path -LiteralPath $old) {{ $oldRemoved = Remove-WithRetry -Target $old }}
+  Write-UpdateLog ('update ok; oldRemoved=' + $oldRemoved)
 }} catch {{
-  Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format s) + "] update failed: " + $_) -Encoding UTF8
+  Write-UpdateLog ('update failed: ' + $_)
   if (Test-Path -LiteralPath $old) {{
-    if (Test-Path -LiteralPath $install) {{ Remove-Item -LiteralPath $install -Recurse -Force -ErrorAction SilentlyContinue }}
-    try {{ Move-Item -LiteralPath $old -Destination $install -ErrorAction SilentlyContinue }} catch {{}}
+    if (Test-Path -LiteralPath $install) {{ [void](Remove-WithRetry -Target $install) }}
+    try {{
+      if (-not (Test-Path -LiteralPath $install)) {{ Move-WithRetry -Source $old -Destination $install }}
+    }} catch {{}}
   }}
   exit 1
 }}
@@ -574,9 +616,10 @@ def launch_update_installer(script_path: Path, *, powershell: str | None = None)
     executable = powershell or shutil.which("powershell.exe") or "powershell.exe"
     creationflags = 0
     if os.name == "nt":
+        # 不能加 DETACHED_PROCESS：Windows PowerShell 在该标志下会直接退出而不执行脚本。
+        # CREATE_NO_WINDOW 已经可以隐藏窗口，CREATE_NEW_PROCESS_GROUP 让脚本不随父进程退出。
         creationflags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
     subprocess.Popen(
@@ -593,6 +636,8 @@ def launch_update_installer(script_path: Path, *, powershell: str | None = None)
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        # 脚本在安装目录内启动时会锁住该目录，导致替换失败；固定到脚本所在目录。
+        cwd=str(Path(script_path).resolve().parent),
         close_fds=True,
         creationflags=creationflags,
     )

@@ -5,6 +5,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -321,10 +322,59 @@ class InstallerHelperTests(unittest.TestCase):
         )
         self.assertIn("$waitPid = 4321", script)
         self.assertIn("O''Brien", script)
-        self.assertIn("Move-Item -LiteralPath $install -Destination $old", script)
-        self.assertIn("Start-Process", script)
+        self.assertIn(
+            "Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())", script
+        )
+        self.assertIn("Move-WithRetry -Source $install -Destination $old", script)
+        self.assertIn("Move-WithRetry -Source $stageApp -Destination $install", script)
+        self.assertIn("ProcessStartInfo", script)
+        self.assertIn("$psi.UseShellExecute = $false", script)
+        self.assertIn("[System.Diagnostics.Process]::Start($psi)", script)
         self.assertIn("restored previous version", script)
-        self.assertIn("Remove-Item -LiteralPath $install -Recurse", script)
+        self.assertIn("Remove-WithRetry -Target $install", script)
+        self.assertIn("apply_update.log", script)
+        self.assertIn("waiting for pid", script)
+
+    def test_launch_update_installer_uses_script_directory_as_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "updates" / "apply_update.ps1"
+            script.parent.mkdir()
+            script.write_text("# test", encoding="utf-8")
+            with patch("goldpulse.updater.shutil.which", return_value="powershell.exe"), \
+                    patch("goldpulse.updater.subprocess.Popen") as popen:
+                updater.launch_update_installer(script)
+            args, kwargs = popen.call_args
+            self.assertEqual(kwargs["cwd"], str(script.resolve().parent))
+            self.assertIn("-NoProfile", args[0])
+            self.assertIn("-ExecutionPolicy", args[0])
+            self.assertIn("-WindowStyle", args[0])
+            self.assertEqual(args[0][-2:], ["-File", str(script)])
+            self.assertEqual(kwargs["stdin"], updater.subprocess.DEVNULL)
+            if sys.platform == "win32":
+                self.assertEqual(
+                    kwargs["creationflags"],
+                    getattr(updater.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(updater.subprocess, "CREATE_NO_WINDOW", 0),
+                )
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows PowerShell")
+    def test_launch_update_installer_actually_executes_powershell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "apply_update.ps1"
+            marker = root / "marker.txt"
+            script.write_text(
+                "Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())\n"
+                "Set-Content -LiteralPath (Join-Path $PSScriptRoot 'marker.txt') "
+                "-Value ('executed pid=' + $PID) -Encoding UTF8\n",
+                encoding="utf-8-sig",
+            )
+            updater.launch_update_installer(script)
+            deadline = time.time() + 15.0
+            while time.time() < deadline and not marker.exists():
+                time.sleep(0.1)
+            self.assertTrue(marker.is_file(), "PowerShell 更新脚本未实际执行")
+            self.assertIn("executed pid=", marker.read_text(encoding="utf-8-sig"))
 
     def test_can_self_update_requires_frozen_layout_and_writable_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

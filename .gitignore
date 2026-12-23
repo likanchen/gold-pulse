@@ -11,6 +11,7 @@ dist-portable-*/
 SHA256SUMS.txt
 .run-home*/
 .pytemp*/
+.ota-*/
 .selftest*/
 selftest_*.txt
 preview/_tmp_render.png
