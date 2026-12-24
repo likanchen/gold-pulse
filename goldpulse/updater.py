@@ -5,8 +5,8 @@
   缺失或不匹配时拒绝更新；
 - 仅接受 GitHub 的 HTTPS 下载地址，限制下载/解压体积，拒绝 ZIP 路径穿越；
 - 自动安装只对 PyInstaller 打包版启用，且安装目录必须可写；
-- 更新后由独立的 PowerShell 脚本等待旧进程退出，再替换便携文件夹；
-  新版本无法启动时脚本会恢复旧目录并写错误日志。
+- 更新后由随包的独立 update_helper.exe 等待旧进程退出，再替换便携文件夹；
+  新版本无法启动时辅助程序会恢复旧目录并写错误日志。
 """
 
 from __future__ import annotations
@@ -703,161 +703,48 @@ def can_self_update(install_dir: Path | None = None) -> bool:
         return False
 
 
-def _ps_quote(value: str) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
+UPDATE_HELPER_NAME = "update_helper.exe"
 
 
-def build_update_script(
+def update_helper_path(install_dir: Path | None = None) -> Path | None:
+    """返回随当前便携版发布的独立更新辅助 exe。"""
+
+    target = Path(install_dir) if install_dir is not None else current_install_dir()
+    if target is None:
+        return None
+    candidate = target / UPDATE_HELPER_NAME
+    return candidate if candidate.is_file() else None
+
+
+def launch_update_helper(
+    helper_path: Path,
     install_dir: Path,
     stage_root: Path,
     wait_pid: int,
     *,
     exe_name: str = "GoldPulse.exe",
-) -> str:
-    """生成等待旧进程退出后替换安装目录的 PowerShell 脚本。"""
+) -> None:
+    """以隐藏、独立进程启动更新辅助 exe；调用方随后应立即退出主程序。"""
 
-    install = _ps_quote(str(Path(install_dir)))
-    stage = _ps_quote(str(Path(stage_root)))
-    exe = _ps_quote(str(exe_name))
-    return f"""# GoldPulse OTA updater (generated)
-$ErrorActionPreference = 'Stop'
-$install = {install}
-$stage = {stage}
-$exeName = {exe}
-$waitPid = {int(wait_pid)}
-$parent = Split-Path -Parent $install
-$old = $install + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
-$log = Join-Path $parent 'goldpulse-update.log'
-$localLog = Join-Path $PSScriptRoot 'apply_update.log'
-$updatesDir = Split-Path -Parent $stage
-$readyFile = Join-Path $updatesDir 'update_ready.json'
-$resultFile = Join-Path $updatesDir 'update_result.json'
-function Write-UpdateLog {{
-  param([string]$Message)
-  $line = '[' + (Get-Date -Format s) + '] ' + $Message
-  try {{ Add-Content -LiteralPath $localLog -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
-  try {{ Add-Content -LiteralPath $log -Value $line -Encoding UTF8 -ErrorAction Stop }} catch {{}}
-}}
-function Write-UpdateResult {{
-  param([string]$Status, [string]$Message)
-  try {{
-    $payload = @{{ status = $Status; message = $Message; time = (Get-Date -Format s) }} | ConvertTo-Json -Compress
-    Set-Content -LiteralPath $resultFile -Value $payload -Encoding UTF8 -ErrorAction Stop
-  }} catch {{}}
-}}
-function Move-WithRetry {{
-  param([string]$Source, [string]$Destination, [int]$Attempts = 40)
-  for ($i = 0; $i -lt $Attempts; $i++) {{
-    try {{ Move-Item -LiteralPath $Source -Destination $Destination -ErrorAction Stop; return }}
-    catch {{
-      if ($i -eq ($Attempts - 1)) {{ throw }}
-      Start-Sleep -Milliseconds 250
-    }}
-  }}
-}}
-function Remove-WithRetry {{
-  param([string]$Target, [int]$Attempts = 20)
-  for ($i = 0; $i -lt $Attempts; $i++) {{
-    if (-not (Test-Path -LiteralPath $Target)) {{ return $true }}
-    try {{ Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction Stop; return $true }} catch {{}}
-    Start-Sleep -Milliseconds 250
-  }}
-  return -not (Test-Path -LiteralPath $Target)
-}}
-try {{
-  # 关键：脚本不能以安装目录作为工作目录，否则 Windows 会以“目录正在使用”拒绝重命名。
-  Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())
-  Write-UpdateLog ('waiting for pid ' + $waitPid + '; install=' + $install)
-  $deadline = (Get-Date).AddSeconds(90)
-  while ((Get-Date) -lt $deadline) {{
-    if (-not (Get-Process -Id $waitPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 200
-  }}
-  if (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) {{ throw 'old process did not exit within 90s' }}
-  Start-Sleep -Milliseconds 500
-  $stageApp = Join-Path $stage 'GoldPulse'
-  if (-not (Test-Path -LiteralPath (Join-Path $stageApp $exeName))) {{ throw 'staged app is incomplete' }}
-  if (Test-Path -LiteralPath $install) {{ Move-WithRetry -Source $install -Destination $old }}
-  try {{
-    Move-WithRetry -Source $stageApp -Destination $install
-  }} catch {{
-    if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $install)) {{
-      Move-WithRetry -Source $old -Destination $install
-    }}
-    throw
-  }}
-  if (Test-Path -LiteralPath $readyFile) {{ Remove-Item -LiteralPath $readyFile -Force -ErrorAction SilentlyContinue }}
-  if (Test-Path -LiteralPath $resultFile) {{ Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue }}
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = Join-Path $install $exeName
-  $psi.WorkingDirectory = $install
-  $psi.UseShellExecute = $false
-  $newProc = [System.Diagnostics.Process]::Start($psi)
-  if ($null -eq $newProc) {{ throw 'failed to start new version' }}
-  Write-UpdateLog ('started new pid ' + $newProc.Id)
-  $ready = $false
-  $readyDeadline = (Get-Date).AddSeconds(12)
-  while ((Get-Date) -lt $readyDeadline) {{
-    Start-Sleep -Milliseconds 250
-    $newProc.Refresh()
-    if ($newProc.HasExited) {{ break }}
-    if (Test-Path -LiteralPath $readyFile) {{ $ready = $true; break }}
-  }}
-  $newProc.Refresh()
-  if ($newProc.HasExited) {{
-    if (Test-Path -LiteralPath $old) {{
-      if (Test-Path -LiteralPath $install) {{ [void](Remove-WithRetry -Target $install) }}
-      if (-not (Test-Path -LiteralPath $install)) {{ Move-WithRetry -Source $old -Destination $install }}
-    }}
-    throw 'new version exited during startup; restored previous version'
-  }}
-  if ($ready) {{ Write-UpdateLog 'new version ready' }} else {{ Write-UpdateLog 'warning: ready marker not seen; new process alive' }}
-  $oldRemoved = $true
-  if (Test-Path -LiteralPath $old) {{ $oldRemoved = Remove-WithRetry -Target $old }}
-  Write-UpdateResult 'ok' 'update installed'
-  Write-UpdateLog ('update ok; oldRemoved=' + $oldRemoved)
-}} catch {{
-  Write-UpdateResult 'failed' ([string]$_)
-  Write-UpdateLog ('update failed: ' + $_)
-  if (Test-Path -LiteralPath $old) {{
-    if (Test-Path -LiteralPath $install) {{ [void](Remove-WithRetry -Target $install) }}
-    try {{
-      if (-not (Test-Path -LiteralPath $install)) {{ Move-WithRetry -Source $old -Destination $install }}
-    }} catch {{}}
-  }}
-  exit 1
-}}
-"""
-
-
-def launch_update_installer(script_path: Path, *, powershell: str | None = None) -> None:
-    """以隐藏、独立进程方式启动更新脚本；调用方随后应立即退出主程序。"""
-
-    executable = powershell or shutil.which("powershell.exe") or "powershell.exe"
+    args = [
+        str(helper_path),
+        str(int(wait_pid)),
+        str(Path(install_dir)),
+        str(Path(stage_root)),
+        str(exe_name),
+    ]
     creationflags = 0
     if os.name == "nt":
-        # 不能加 DETACHED_PROCESS：Windows PowerShell 在该标志下会直接退出而不执行脚本。
-        # CREATE_NO_WINDOW 已经可以隐藏窗口，CREATE_NEW_PROCESS_GROUP 让脚本不随父进程退出。
         creationflags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
     subprocess.Popen(
-        [
-            executable,
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-            str(script_path),
-        ],
+        args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        # 脚本在安装目录内启动时会锁住该目录，导致替换失败；固定到脚本所在目录。
-        cwd=str(Path(script_path).resolve().parent),
+        cwd=str(Path(helper_path).resolve().parent),
         close_fds=True,
         creationflags=creationflags,
     )
@@ -1045,7 +932,7 @@ def install_downloaded_update(
     *,
     launch: bool = True,
 ) -> tuple[bool, str]:
-    """校验并解压更新包，生成并（可选）启动替换脚本；不负责退出当前进程。"""
+    """校验并解压更新包，准备并（可选）启动独立更新辅助 exe；不负责退出当前进程。"""
 
     if not SHA256_PATTERN.match(update.sha256 or ""):
         return False, "更新包缺少有效 SHA-256，已拒绝安装"
@@ -1054,6 +941,9 @@ def install_downloaded_update(
         return False, "当前为源码运行模式，不能自动替换程序；请手动解压更新包。"
     if not can_self_update(install_dir):
         return False, "安装目录不可写或不是完整便携版，请手动下载并解压更新包。"
+    helper_source = update_helper_path(install_dir)
+    if helper_source is None:
+        return False, "当前安装缺少更新辅助程序 update_helper.exe，请手动下载并解压更新包。"
     try:
         verify_update_zip(
             zip_path, expected_sha256=update.sha256, signature=update.signature
@@ -1069,16 +959,12 @@ def install_downloaded_update(
         return False, str(exc)
     if not (stage / "GoldPulse.exe").is_file():
         return False, "更新包内容不完整：缺少 GoldPulse.exe"
-    script_path = updates_dir / "apply_update.ps1"
+    helper_path = updates_dir / UPDATE_HELPER_NAME
     try:
-        script_path.write_text(
-            build_update_script(install_dir, stage_root, os.getpid()),
-            encoding="utf-8-sig",
-        )
+        shutil.copy2(helper_source, helper_path)
     except OSError as exc:
-        return False, f"无法写入更新脚本：{exc}"
+        return False, f"无法准备更新辅助程序：{exc}"
     if launch:
-        updates_dir = stage_root.parent
         for stale_name in (UPDATE_READY_NAME, UPDATE_RESULT_NAME):
             try:
                 (updates_dir / stale_name).unlink(missing_ok=True)
@@ -1091,11 +977,11 @@ def install_downloaded_update(
         except OSError as exc:
             return False, f"无法记录更新状态：{exc}"
         try:
-            launch_update_installer(script_path)
+            launch_update_helper(helper_path, install_dir, stage_root, os.getpid())
         except Exception as exc:  # noqa: BLE001
             try:
                 (updates_dir / UPDATE_PENDING_NAME).unlink(missing_ok=True)
             except OSError:
                 pass
             return False, f"无法启动更新程序：{exc}"
-    return True, str(script_path)
+    return True, str(helper_path)

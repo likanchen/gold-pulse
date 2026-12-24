@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
-import math
 import sys
 import ctypes
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
 from . import MAX_UI_SCALE, MIN_UI_SCALE
@@ -16,8 +15,6 @@ from .settings import DISPLAY_MODE_MINIMAL, Settings
 from .widgets import (
     CARD_H,
     CARD_W,
-    GHOST_H,
-    GHOST_W,
     SHADOW_MARGIN,
     Card,
     ResizeGrip,

@@ -64,6 +64,19 @@ if (Test-Path $pysideDir) {
     }
 }
 
+Write-Host '==> Building update helper ...'
+$cscCandidates = @(
+    (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+    (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+)
+$csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $csc) { throw 'Cannot find csc.exe from .NET Framework to build update_helper.exe' }
+$helperExe = Join-Path $portableApp 'update_helper.exe'
+& $csc /nologo /target:winexe /optimize+ "/out:$helperExe" (Join-Path $root 'tools\UpdateHelper.cs')
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $helperExe)) {
+    throw 'Update helper build failed'
+}
+
 Write-Host '==> Running packaged self-test ...'
 $selftestHome = Join-Path $root '.selftest-build'
 $selftestReport = Join-Path $root 'selftest_build.txt'

@@ -9,10 +9,8 @@ from typing import Iterable
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
-    QEvent,
     QPointF,
     QRectF,
-    QSize,
     Qt,
     QVariantAnimation,
     Signal,
@@ -40,11 +38,8 @@ from PySide6.QtWidgets import (
 from . import MAX_UI_SCALE, MIN_UI_SCALE, theme
 from .market import (
     DAY_BAND_END,
-    DAY_START_SLOT,
-    LAST_SLOT,
     MORNING_GAP_END,
     NIGHT_BAND_END,
-    NIGHT_END_SLOT,
     PRIMARY_SOURCE,
     Snapshot,
     unified_slot_x,
@@ -558,7 +553,6 @@ class PriceDisplay(QWidget):
 
         fm_num = QFontMetricsF(num_font)
         fm_prefix = QFontMetricsF(prefix_font)
-        fm_unit = QFontMetricsF(unit_font)
         fm_chip = QFontMetricsF(chip_font)
         baseline = baseline_top + fm_num.ascent()
         num_text = f"{self._price:.2f}"
@@ -1184,7 +1178,7 @@ class PriceChart(QWidget):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         p.scale(self._scale, self._scale)
         plot = self._plot_rect()
-        w, h = plot.width(), plot.height()
+        _w, h = plot.width(), plot.height()
         full_w, full_h = float(self.width()) / self._scale, float(self.height()) / self._scale
         ghost = self._ghost
         estimate_view = self._view_mode == "estimate"

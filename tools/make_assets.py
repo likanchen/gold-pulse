@@ -18,6 +18,7 @@ from goldpulse.icons import make_app_pixmap  # noqa: E402
 
 def main() -> int:
     app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
+    app.setApplicationName("GoldPulse")
     assets = ROOT / "assets"
     assets.mkdir(exist_ok=True)
 

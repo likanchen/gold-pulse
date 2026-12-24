@@ -38,6 +38,7 @@ class Settings:
     always_on_top: bool = True
     locked: bool = False
     click_through: bool = False
+    click_through_confirmed: bool = False
     display_mode: str = DISPLAY_MODE_FULL
     background_alpha: float = 0.82
     minimal_alpha: float = 0.0
@@ -117,6 +118,7 @@ class Settings:
             "always_on_top",
             "locked",
             "click_through",
+            "click_through_confirmed",
             "autostart",
             "offhours_reference",
             "long_holiday_recent",
@@ -238,7 +240,7 @@ def _sanitize_alert_history(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
-    for item in raw[-20:]:
+    for item in raw[-200:]:
         if not isinstance(item, dict):
             continue
         kind = item.get("kind")
@@ -256,7 +258,7 @@ def _sanitize_alert_history(raw: Any) -> list[dict[str, Any]]:
         if isinstance(item.get("muted"), bool):
             entry["muted"] = item["muted"]
         out.append(entry)
-    return out[-20:]
+    return out[-200:]
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -294,6 +296,7 @@ class SettingsStore:
         self.settings_path = self.home / "settings.json"
         self.cache_path = self.home / "last_snapshot.json"
         self.reference_path = self.home / "reference_state.json"
+        self.price_history_path = self.home / "price_history.json"
         self.log_path = self.home / "goldpulse.log"
 
     def load(self) -> Settings:

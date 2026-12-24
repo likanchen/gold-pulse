@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import hashlib
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -166,6 +167,17 @@ def _bundled_path() -> Path:
         if candidate.is_file():
             return candidate
     return candidates[0]
+
+
+def normalized_calendar_sha256(text: str) -> str:
+    """日历文本的稳定 SHA-256（换行统一为 LF，避免 Windows 检出差异）。"""
+
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def bundled_calendar_sha256() -> str:
+    return normalized_calendar_sha256(_bundled_path().read_text(encoding="utf-8"))
 
 
 def _apply_parsed(data: dict[str, Any], *, from_user: bool, loaded_from: str) -> None:

@@ -15,9 +15,9 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **实时金价**：AU9999 最新价，默认每 10 秒刷新，可切换 10 / 15 / 30 / 60 秒；默认使用上金所官网分时 + 新浪快照，东方财富只作备用，避免东财 IP 限流影响日常使用。卡片页脚显示秒级“同步 HH:MM:SS”，每次成功同步（即使价格未变）都会跳动；两种模式的折线末端每次同步都会闪一圈确认光环。休市/周末自动放慢到 30/60 秒，恢复交易、手动刷新或启用中的到价提醒会立即恢复较快刷新。
 - **交易日最高 / 最低**：取前一自然日 20:00 夜盘开盘至当日 15:30 日盘收盘这一交易时段的价格极值。
 - **分时走势折线**：当日分钟价格折线（20:00 → 次日 02:30、09:00 → 15:30），压缩休市时段；最新价端点带呼吸光点；鼠标悬停可查看任意时点的价格与涨跌幅。
-- **节假日日历**：内置 `holidays.json`（上金所 2026–2027 年法定节假日休市日与节前无夜市日，含春节 9 天长假、调休周末对上金所仍休市）；可在“参考设置”导入新日历或“从 GitHub 更新休市日历…”，过期/无效会明确提示；未覆盖的日期按常规时钟与行情新鲜度兜底。
+- **节假日日历**：内置 `holidays.json`（上金所 2026–2027 年法定节假日休市日与节前无夜市日，含春节 9 天长假、调休周末对上金所仍休市）；可在“参考设置”导入新日历或“从 GitHub 更新休市日历…”，过期/无效会明确提示；未覆盖的日期按常规时钟与行情新鲜度兜底。在线更新会校验远端文本与**本版本内置日历的固定 SHA-256** 一致（仅忽略换行差异），不一致时拒绝替换，降低日历供应链风险。
 - **透明悬浮与贴边**：无边框、圆角半透明卡片，默认始终置顶；可拖动并记住位置；支持锁定位置与大小。拖动到屏幕边缘 8 像素内自动吸附；切换显示模式或缩放时，原来贴住的边保持贴边（修复角落重启后不贴边）。
-- **点击穿透**：右键菜单“点击穿透”或设置中心可开启；开启后悬浮窗仍正常显示和刷新行情，但鼠标点击会直接落到下层窗口，适合把金价条当作只读浮层。开启期间需从系统托盘的右键菜单关闭（菜单项会显示“请从托盘关闭”）；系统托盘不可用时该开关自动禁用，启动时也会自动关闭此设置，避免无入口恢复。
+- **点击穿透**：右键菜单“点击穿透”或设置中心可开启（首次开启会确认提示）；开启后悬浮窗仍正常显示和刷新行情，但鼠标点击会直接落到下层窗口，适合把金价条当作只读浮层。开启期间需从系统托盘的右键菜单关闭（菜单项会显示“请从托盘关闭”）；系统托盘不可用时该开关自动禁用，启动时也会自动关闭此设置，避免无入口恢复。托盘和窗口都不可用时通过 Windows Toast 显示提示（离屏/自检模式不弹）。
 - **拖拽调节大小**：窗口右下角有缩放手柄，按住后横向或纵向拖动即可**等比缩放整个界面**（75%–175%）；字号、图标、面板、折线和悬停提示都会同步缩放并保持清晰，缩放比例自动保存，重启后恢复。`菜单 → 恢复默认大小` 可一键回到 100%。
 - **国内配色**：红涨绿跌；价格跳动时，数字会闪现对应颜色。
 - **显示模式**：右键菜单“显示模式”独立选择 **完整卡片** 或 **仅保留数字和折线**，不再把“全透明”混在背景不透明度选项里。
@@ -28,10 +28,11 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **备用国际金与汇率**：国际金/离岸人民币优先用新浪；失败时依次切换 `gold-api` 伦敦金 + 东方财富 USDCNH → 腾讯实时 USD/CNY（在岸）→ `gold-api` + `open.er-api`（优先 CNH，日频兜底）。备用源时价格徽标显示“估算·备用”，悬停可看数据源、两个报价原始时间及年龄。
 - **报价新鲜度**：伦敦金超过 10 分钟或汇率超过 30 分钟未更新时，页脚显示“金价延迟/汇率延迟/报价延迟”，并自动加宽参考区间（温和 +2、严重 +4 元/克）；报价状态在悬停拆解和诊断信息中完整列出。
 - **历史回补状态**：页脚会显示“回补中… / 缓存历史 / 每 N 秒刷新 / 仅实时估算”。回补成功后序列短时缓存，重启可先显示缓存再后台刷新；历史源按新浪 → 东方财富分时 → 新浪 COMEX 期金 GC × 在岸 USD/CNY 三级回退；失败且无缓存时图表明确画出断点，约每 2 分钟自动重试。
+- **多日历史与导出**：每个成功行情自动更新按北京时间自然日的 OHLC 摘要（`price_history.json`，保留最近 90 天）；“历史与导出”菜单可查看多日行情和提醒历史，并分别导出 UTF-8 CSV（行情 CSV 含开/高/低/收、样本数与较前日涨跌幅）。到价提醒历史保留最近 200 条。
 - **到价提醒**：右键菜单 →“到价提醒 → 设置到价提醒…”，可同时设置**上限、下限和百分比变动**；支持重复提醒（回落重新布防 / 百分比以触发价为新基准）、静音通知、暂停检查、**暂停提醒 1 小时 / 至明早 9:00 / 恢复提醒**、触发历史。触发时托盘通知，点击通知显示悬浮窗；未重复时触发一次自动清除；重启后保持。
-- **设置中心**：右键菜单 →“设置中心…”集中调整显示模式、完整/精简背景不透明度（连续滑块）、刷新间隔、置顶、开机自启、休市参考、启动自动检查更新与 HTTP/HTTPS 代理。代理只影响本程序请求行情、日历与更新的 urllib 会话。
+- **设置中心与设置管理**：右键菜单 →“设置中心…”集中调整显示模式、完整/精简背景不透明度（连续滑块）、刷新间隔、置顶、开机自启、休市参考、启动自动检查更新与 HTTP/HTTPS 代理。代理只影响本程序请求行情、日历与更新的 urllib 会话。“设置管理”支持导出/导入设置 JSON、恢复默认设置（保留窗口位置）和测试当前代理连接（后台线程访问 GitHub API，结果以通知反馈）。
 - **数据说明与诊断**：菜单“数据说明…”显示当前数据源状态、上次成功时间、日历覆盖年份、参考参数来源、OTA 状态；支持一键“复制诊断信息”，菜单有“打开配置/日志目录”。
-- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；安装脚本等待旧进程退出、替换便携文件夹并启动新版本，新版本写入启动成功标记后才清理旧目录，失败自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
+- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；由随包独立 **`update_helper.exe`**（C#/.NET Framework，不再使用 PowerShell 脚本）等待旧进程退出、替换便携文件夹并启动新版本，新版本写入启动成功标记后才清理旧目录，失败自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
 - **系统托盘**：托盘图标显示实时报价提示；左键显示/隐藏，双击显示，中键立即刷新；托盘菜单与悬浮窗右键菜单相同。
 - **其他**：开机自启开关、位置/设置记忆、上次行情缓存、断线自动重试、F5 / Ctrl+R 立即刷新、Ctrl+Q 退出。
 
@@ -41,8 +42,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.10.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.10.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.11.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.11.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -57,6 +58,7 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 | 按住右下角斜线手柄拖动 | 等比缩放整个悬浮窗（75%–175%），松开后保存大小；向左上缩小、向右下放大 |
 | 右键悬浮窗 / 点击 `⋯` 按钮 | 打开菜单 |
 | `菜单 → 设置中心…` | 集中设置显示模式、连续透明度滑块、刷新间隔、置顶、开机自启、休市参考、自动更新与代理 |
+| `菜单 → 设置管理 → 导出设置… / 导入设置… / 恢复默认设置… / 测试当前代理连接…` | 备份/恢复设置 JSON（导入会立即应用显示、代理、提醒与更新设置）、重置默认（保留窗口位置），以及在后台测试当前代理到 GitHub API 的连通性 |
 | 点击 `↻` 按钮 / F5 / Ctrl+R | 立即刷新行情 |
 | 托盘图标左键 | 显示 / 隐藏悬浮窗（隐藏时暂停轮询） |
 | 托盘图标中键 | 立即刷新 |
@@ -73,7 +75,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 | `菜单 → 到价提醒 → 暂停提醒 1 小时 / 暂停提醒至明早 9:00 / 恢复提醒检查` | 临时暂停到价提醒检查（重启后仍保留截止时间），到期自动恢复 |
 | `菜单 → 到价提醒 → 最近触发记录…` / `清除提醒历史` | 查看/清除最近的到价触发记录（含价格来源、方向、目标是/基准、是否静音） |
 | `菜单 → 参考设置 → 参考品种 / 参考参数… / 恢复参考预设参数` | 切换品种、调整点差与溢价偏移/区间带宽，或恢复内置预设 |
-| `菜单 → 参考设置 → 导入休市日历… / 从 GitHub 更新休市日历… / 恢复内置休市日历` | 导入本地日历、从仓库 `main` 拉取并校验日历，或恢复随包内置日历 |
+| `菜单 → 参考设置 → 导入休市日历… / 从 GitHub 更新休市日历… / 恢复内置休市日历` | 导入本地日历、从仓库 `main` 拉取并校验日历（必须匹配本版本内置日历的固定 SHA-256），或恢复随包内置日历 |
+| `菜单 → 历史与导出 → 历史记录… / 导出多日行情 CSV… / 导出提醒记录 CSV…` | 查看最近 90 天每日 OHLC 摘要与最近 200 条提醒历史，并导出 CSV |
 | `菜单 → 数据说明… / 复制诊断信息 / 打开配置/日志目录` | 查看动态数据源状态、日历覆盖与 OTA 状态；一键复制诊断文本；打开配置/日志目录 |
 | `菜单 → 更新 → 检查更新… / 启动时检查更新 / 打开发布页` | 手动检查 GitHub 最新版本、开关启动自动检查、打开 GitHub Releases 页面 |
 | `菜单 → 开机自启` | 写入 / 移除当前用户的 Windows 启动项 |
@@ -130,7 +133,7 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 1. **检查**：启动约 2.5 秒后（`auto_check_updates` 开启）静默访问 `https://api.github.com/repos/likanchen/gold-pulse/releases/latest`；使用 ETag 条件请求，未变化时返回 304 不重复下载发布信息；失败后按 5 分钟起指数退避（最长 1 小时），手动检查不受退避限制。发现更高版本时托盘提示并在“更新 → 检查更新…”中显示版本。手动检查会弹出更新说明，包含当前/最新版本、说明、包大小、发布页，以及“跳过此版本”（写入 `update_skipped_version`，自动检查不再提示该版本）。
 2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；校验值优先取 Release 资源 `digest`，缺失时回退同 Release 的 `SHA256SUMS.txt`；同 Release 还必须提供 `GoldPulse-portable-vX.Y.Z.zip.sig`（RSA-3072 PKCS#1 v1.5/SHA-256 签名的 base64 文本）。缺少校验值或签名文件即拒绝更新。下载有进度条/取消，上限 250 MB。
 3. **校验**：下载包依次校验 SHA-256、**内置公钥验签**、下载完整性（Content-Length）、ZIP 结构与体积；顶层必须只有 `GoldPulse/`、包含 `GoldPulse.exe` 与 `_internal/`，拒绝路径穿越/非普通文件/危险文件；解压后再次确认可执行文件存在。
-4. **安装**：仅打包版且安装目录可写时提供。确认后程序退出，独立 PowerShell 脚本以脚本所在目录为工作目录启动并立即切换到系统临时目录，等待旧进程退出；移动/清理遇占用会重试（约 10 秒）。新版本启动后写入 `updates/update_ready.json`，脚本最多等待 12 秒确认标记且进程存活；随后删除旧目录。新版本提前退出则恢复旧目录并写入失败结果。`updates/pending_update.json` 记录升级来源/目标，`updates/update_result.json` 记录成功/失败原因。
+4. **安装**：仅打包版且安装目录可写时提供。确认后程序退出，主程序只负责下载、验签并把随包的 **`update_helper.exe`** 复制到 `updates/` 后启动；辅助程序是独立 C#/.NET Framework exe（不再生成 PowerShell 脚本），以系统临时目录为工作目录，等待旧进程退出；移动/清理遇占用会重试（约 10 秒）。新版本启动后写入 `updates/update_ready.json`，辅助程序最多等待 12 秒确认标记且进程存活；随后删除旧目录。新版本提前退出则恢复旧目录并写入失败结果。`updates/pending_update.json` 记录升级来源/目标，`updates/update_result.json` 记录成功/失败原因。
 5. **结果反馈与自愈**：新版本启动消费 `pending_update.json`：目标版本等于当前版本时显示“更新完成”；不相等说明旧版本被恢复，显示失败提示（含原因与日志路径）。启动约 10 秒后清理 `stage-v*`、`.part`、除最新外的旧 ZIP、超大更新日志，以及超过 1 小时的 `GoldPulse.old-*` 备份。日志写入 `%APPDATA%\GoldPulse\updates\apply_update.log`，并尝试写入安装目录旁 `goldpulse-update.log`。
 6. **配置**：`auto_check_updates`（默认 `true`）控制启动自动检查；`update_etag`/`update_last_check`/`update_failure_count`/`update_retry_at`/`update_skipped_version` 保存检查缓存与退避状态。更新失败不影响配置/缓存。更新包和技术细节见 `goldpulse/updater.py`。
 
@@ -144,11 +147,12 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 文件 | 内容 |
 | --- | --- |
-| `settings.json` | 位置、界面缩放比例（`ui_scale`，0.75–1.75）、置顶、锁定、点击穿透（`click_through`）、显示模式（`display_mode`）、完整卡片背景不透明度（`background_alpha`，0.70–1.00，菜单预设 0.70/0.82/0.92/1.00）、精简模式背景不透明度（`minimal_alpha`，0.00–0.60，菜单预设 0/0.20/0.40/0.60）、刷新间隔、开机自启、休市参考开关（`offhours_reference`）、参考品种与参数、长假近期估算、启动时检查更新（`auto_check_updates`）、代理（`proxy_url`）、OTA 缓存与退避（`update_etag`、`update_last_check`、`update_failure_count`、`update_retry_at`、`update_skipped_version`）、到价提醒（上下限/百分比/重复/静音/暂停/暂停至 `alert_snooze_until`、布防标志、历史）。旧配置 `background_alpha=0.0` 自动迁移为 `minimal` + `minimal_alpha=0.0`，完整卡片透明度恢复 0.82 |
+| `settings.json` | 位置、界面缩放比例（`ui_scale`，0.75–1.75）、置顶、锁定、点击穿透（`click_through`、首次确认标记 `click_through_confirmed`）、显示模式（`display_mode`）、完整卡片背景不透明度（`background_alpha`，0.70–1.00，菜单预设 0.70/0.82/0.92/1.00）、精简模式背景不透明度（`minimal_alpha`，0.00–0.60，菜单预设 0/0.20/0.40/0.60）、刷新间隔、开机自启、休市参考开关（`offhours_reference`）、参考品种与参数、长假近期估算、启动时检查更新（`auto_check_updates`）、代理（`proxy_url`）、OTA 缓存与退避（`update_etag`、`update_last_check`、`update_failure_count`、`update_retry_at`、`update_skipped_version`）、到价提醒（上下限/百分比/重复/静音/暂停/暂停至 `alert_snooze_until`、布防标志、最近 200 条历史）。旧配置 `background_alpha=0.0` 自动迁移为 `minimal` + `minimal_alpha=0.0`，完整卡片透明度恢复 0.82 |
+| `price_history.json` | 最近 90 天按北京时间自然日保存的 AU9999 行情摘要（`open`/`high`/`low`/`close`/`samples`/`first_time`/`last_time`），用于多日历史查看与 CSV 导出 |
 | `last_snapshot.json` | 最近一次成功行情，用于下次启动时先展示缓存（状态显示“连接中”，直到新行情到达） |
 | `reference_state.json` | 最近 180 个国内溢价样本、最近一次伦敦金/离岸人民币快照（含数据源 provider）与最近成功的历史回补序列（`history.points`/`saved_at`/`provider`，12 小时内有效），用于休市估算、启动恢复和“缓存历史”显示 |
 | `holidays.json` | 可选：用户导入的休市日历（与随包内置 `goldpulse/holidays.json` 同格式，校验后写入；不存在时用内置）；可在“参考设置 → 恢复内置休市日历”中删除 |
-| `updates/` | OTA 下载目录：下载中的 `.part`、最新一个校验通过的 ZIP、解压临时目录 `stage-vX.Y.Z/`、安装脚本 `apply_update.ps1`、`pending_update.json`/`update_ready.json`/`update_result.json` 与 `apply_update.log`（启动后自动清理临时残留） |
+| `updates/` | OTA 下载目录：下载中的 `.part`、最新一个校验通过的 ZIP、解压临时目录 `stage-vX.Y.Z/`、复制来的 `update_helper.exe`、`pending_update.json`/`update_ready.json`/`update_result.json` 与 `apply_update.log`（启动后自动清理临时残留） |
 | `goldpulse.log` | 运行日志（256 KB 轮转） |
 | `goldpulse.lock` | 单实例锁；重复启动会提示“已经在运行” |
 
@@ -174,7 +178,7 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 py -3 -m unittest discover -s tests -v
 ```
 
-共 153 个测试，覆盖：
+共 167 个测试，覆盖：
 
 - 交易时段边界、节假日兜底与状态判断、holidays.json 校验/覆盖/过期；
 - AU9999 快照/分时解析、价格单位换算、交易日滚动、高低价补全；
@@ -202,10 +206,13 @@ py -3 -m unittest discover -s tests -v
 - 贴边吸附/缩放与模式切换保持贴边、多屏几何坐标辅助函数；精简模式贴右下角的窗口重启后保持贴边；
 - 休市/周末 30/60 秒节流、到价提醒 10 秒保底、隐藏时有提醒继续检测；
 - 诊断信息字段与剪贴板复制、菜单分组、参考参数对话框与提醒对话框；
-- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、**RSA-3072 发布签名验证（含测试密钥/篡改/缺失签名）**、ETag 304 缓存、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、便携版更新脚本（路径转义/切换工作目录/回滚/ready 标记/结果文件）、启动参数与脚本目录、真实 PowerShell 执行脚本回归、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调、失败退避/跳过版本/一次性更新通知与清理、诊断字段；
+- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、**RSA-3072 发布签名验证（含测试密钥/篡改/缺失签名）**、ETag 304 缓存、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、独立 C# `update_helper.exe`（真实编译、启动新版本、ready 标记检测、成功安装/不完整包失败回滚、结果和日志）、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调、失败退避/跳过版本/一次性更新通知与清理、诊断字段；
 - 设置中心：显示模式/连续透明度滑块/刷新/置顶/自启/休市参考/自动更新/代理写入与生效、代理环境变量清理；只读/还原行为；
 - 到价提醒暂停 1 小时/至明早 9:00/恢复、暂停期间不触发并保留历史；从 GitHub 更新休市日历并校验落盘；
+- 多日 OHLC 历史持久化/90 天裁剪/涨跌计算/CSV 导出、提醒记录 CSV 导出与历史对话框；设置 JSON 导出/导入/恢复默认（保留位置）、代理测试结果反馈、设置中心界面；
+- 休市日历远端内容必须匹配内置固定 SHA-256，否则拒绝替换；点击穿透首次确认；无托盘/隐藏窗口时 Windows Toast 兜底；
 - 版本号单一来源同步（`__init__.py` → `version_info.txt` / README 路径）与发布签名工具（PKCS#1/PKCS#8、签名/验签）；
+- Ruff 静态检查全仓通过；Mypy 对新拆分出的纯逻辑模块（notify/history/netcheck/trading_calendar）通过；Pillow 剩余告警的定期审计配置与已知无修复忽略项；
 - 始终置顶、位置锁定、点击穿透（Win32 扩展样式位、托盘可用性保护、持久化、无托盘启动自动关闭、置顶切换后重新套用样式）、显示/隐藏与轮询暂停。
 
 ## 重新打包
@@ -215,15 +222,25 @@ cd gold-pulse
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、运行打包自检，然后产出：
+脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.10.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.10.0.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.11.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.11.0.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.10.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
-- `dist\GoldPulse-Setup-v1.10.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成）
+- `dist\GoldPulse-portable-v1.11.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-Setup-v1.11.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；Release 工作流会构建并静默安装/自检/卸载验证）
 
-开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单与内置 3072 位验签公钥均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。普通使用不需要该参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑同样流程；打 `v*` tag 时 `release.yml` 自动构建、签名、生成安装器并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。
+开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。普通使用不需要该参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试和打包；打 `v*` tag 时 `release.yml` 自动构建、签名、生成安装器、验证安装/自检/卸载并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖。
+
+依赖与安全检查命令：
+
+```powershell
+.venv\Scripts\python.exe -m ruff check .
+.venv\Scripts\python.exe -m mypy
+.venv\Scripts\python.exe -m pip_audit -r requirements-dev.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
+```
+
+> `GHSA-rr9w-vmjp-9cg9`（Pillow ≤13.0.0）当前没有已修复版本；Pillow 只用于静态预览/图标生成，不进入运行版或更新包。待 Pillow 13.0.1+ 发布后升级并移除该忽略项。
 
 生成文档预览图和图标：
 
@@ -242,15 +259,21 @@ gold-pulse/
 │  ├─ trading_calendar.py    # 节假日日历校验、内置/用户覆盖与状态
 │  ├─ holidays.json          # 随包发运的 2026–2027 休市日历（可被配置目录同名文件覆盖）
 │  ├─ reference.py           # 伦敦金/离岸人民币折算、备用源、历史回补、溢价与估算
-│  ├─ dialogs.py             # 设置中心、参考参数、到价提醒、OTA 更新说明对话框
-│  ├─ updater.py             # GitHub Release 检查、SHA-256、RSA 验签、下载与便携版替换脚本
+│  ├─ dialogs.py             # 设置中心、参考参数、到价提醒、OTA 更新说明、历史记录对话框
+│  ├─ updater.py             # GitHub Release 检查、SHA-256、RSA 验签、下载与 update_helper 启动
+│  ├─ update_ui.py           # 更新检查/下载/安装通知的控制器逻辑（mixin）
+│  ├─ history.py             # 多日 OHLC 摘要、CSV 导出纯逻辑
+│  ├─ history_ui.py          # 行情历史记录与导出菜单（mixin）
+│  ├─ settings_actions.py    # 设置导入/导出/恢复默认与代理测试（mixin）
+│  ├─ notify.py              # 无托盘 Windows Toast 兜底
+│  ├─ netcheck.py            # 代理连通性测试
 │  ├─ update_public_key.json # 随包内置的更新验签公钥（仅公钥）
-│  ├─ settings.py            # 设置、缓存、开机自启
+│  ├─ settings.py            # 设置、缓存、价格历史路径、开机自启
 │  ├─ theme.py               # 颜色、字体、Fusion 深色调色板
 │  ├─ icons.py               # 程序图标绘制
 │  ├─ widgets.py             # 价格、最高/最低、分时图、精简/完整卡片布局与背景绘制
 │  ├─ window.py              # 无边框透明窗、拖动、阴影、模式切换
-│  └─ app.py                 # 菜单、托盘、快捷键、控制器、日志
+│  └─ app.py                 # 菜单、托盘、快捷键、主控制器与日志（约 2700 行，功能已部分拆分）
 ├─ assets/                   # goldpulse.ico / goldpulse.png
 ├─ preview/                  # README 预览图
 ├─ tests/                    # 单元测试与界面回归测试（含 test_updater.py）
@@ -258,10 +281,13 @@ gold-pulse/
 │  ├─ sync_version.py        # 单一版本来源同步 version_info/README 路径
 │  ├─ sign_release.py        # 使用仓库外私钥生成 .zip.sig（base64）
 │  ├─ build_installer.ps1    # 生成 Inno Setup 安装器
+│  ├─ UpdateHelper.cs        # 独立更新辅助 exe 的 C# 源码
 │  └─ run_selftest.py        # 打包后自检运行器
 ├─ build.ps1                 # 一键测试并打包
 ├─ installer/GoldPulse.iss   # Inno Setup 安装器脚本
-├─ .github/workflows/        # CI 与 tag 触发的 Release 工作流
+├─ .github/workflows/        # CI、tag 触发的 Release、每周 Security Audit
+├─ .github/dependabot.yml    # pip 与 GitHub Actions 的每周 Dependabot 检查
+├─ pyproject.toml            # Ruff/Mypy 配置
 ├─ LICENSE / SECURITY.md     # MIT 许可证与安全报告说明
 ├─ version_info.txt          # Windows 文件版本信息
 ├─ requirements.txt / requirements-dev.txt
@@ -270,9 +296,18 @@ gold-pulse/
 
 ## 更新记录
 
-### 未发布
+### v1.11.0
 
-- 新增“点击穿透”开关：右键菜单和设置中心均可切换，窗口不重建、通过 Win32 `WS_EX_TRANSPARENT` 让鼠标事件穿透到下层窗口；设置持久化到 `click_through`。开启后从系统托盘菜单关闭（菜单文字提示）；系统托盘不可用时开关禁用，启动时若发现该设置但无托盘会自动关闭并保存。补充真实 Windows 窗口上扩展样式开启/关闭验证。
+- 新增“点击穿透”开关：右键菜单和设置中心均可切换，窗口不重建、通过 Win32 `WS_EX_TRANSPARENT` 让鼠标事件穿透到下层窗口；设置持久化到 `click_through`。首次开启会弹确认提示；开启后从系统托盘菜单关闭（菜单文字提示）；系统托盘不可用时开关禁用，启动时若发现该设置但无托盘会自动关闭并保存。
+- 系统托盘不可用且窗口隐藏时，提示改由 Windows Toast 兜底（离屏测试与 `--self-test` 不弹系统通知），避免通知静默丢失。
+- OTA 安装改用随包独立 C# `update_helper.exe`，不再生成 PowerShell 脚本；实现等待旧进程、目录重试替换、启动新版本、ready 标记检测、失败回滚、结果 JSON 与日志。主程序只负责下载、SHA-256 + RSA 验签、解压与启动辅助 exe；打包自检会确认辅助 exe 存在。
+- 新增多日行情历史：成功行情按北京时间自然日写入 `price_history.json`（保留 90 天），历史对话框可查看每日 OHLC 与样本数；到价提醒历史保留最近 200 条；行情与提醒均可导出 UTF-8 CSV。
+- 新增“设置管理”：导出/导入设置 JSON、恢复默认设置（保留窗口位置）、测试当前代理连接（后台线程，凭据在反馈中隐藏）；“设置中心”和导入/导出共享同一套设置字段。
+- 休市日历在线更新增加完整性保护：远端日历必须与本版本内置 `holidays.json` 的固定 SHA-256 一致（仅统一换行差异），否则拒绝替换。
+- 控制器拆分：更新检查/下载/安装/通知移到 `update_ui.py`，历史与导出移到 `history_ui.py`，设置导入导出与代理测试移到 `settings_actions.py`；新增 `notify.py`、`netcheck.py`、`history.py`。
+- 工程质量：接入 Ruff（全仓）与 Mypy（notify/history/netcheck/trading_calendar），CI 在测试和打包前运行静态检查；GitHub Actions 增加发布前安装器静默安装/自检/卸载冒烟验证、每周 `pip-audit` 工作流与 Dependabot 配置。
+- 依赖更新：Pillow 升级到 13.0.0，并记录唯一无修复版本的 Pillow 告警 `GHSA-rr9w-vmjp-9cg9` 为审计忽略项（待上游修复版本发布后移除）。
+- 测试：共 167 项；新增 C# 更新辅助真实编译执行、点击穿透确认/Toast、设置导入导出与代理测试、多日历史/CSV、日历哈希校验等回归。
 
 ### v1.10.0
 

@@ -1,0 +1,28 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = [
+    ".venv",
+    "build*",
+    "dist*",
+    "preview",
+    "assets",
+    "*.spec",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+follow_imports = "skip"
+check_untyped_defs = false
+warn_unused_ignores = false
+files = [
+    "goldpulse/notify.py",
+    "goldpulse/history.py",
+    "goldpulse/netcheck.py",
+    "goldpulse/trading_calendar.py",
+]

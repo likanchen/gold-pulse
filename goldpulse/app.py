@@ -17,11 +17,9 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEvent,
     QObject,
     QPoint,
     QLockFile,
-    QStandardPaths,
     QTimer,
     Qt,
     QUrl,
@@ -37,7 +35,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFileDialog,
     QMenu,
     QMessageBox,
@@ -47,7 +44,10 @@ from PySide6.QtWidgets import (
 
 from . import APP_DISPLAY_NAME, __version__
 from .icons import make_app_icon
-from .dialogs import AlertDialog, ReferenceParamsDialog, SettingsDialog, UpdateDialog
+from .history_ui import HistoryActionsMixin
+from .notify import show_windows_toast
+from .settings_actions import SettingsActionsMixin
+from .dialogs import AlertDialog, ReferenceParamsDialog, SettingsDialog
 from .market import (
     BEIJING_TZ,
     DAY_BAND_END,
@@ -64,7 +64,6 @@ from .market import (
 )
 from .reference import (
     DEFAULT_REFERENCE_PRODUCT,
-    HISTORY_PROVIDER_LABELS,
     REFERENCE_PRODUCTS,
     IntlReference,
     PremiumTracker,
@@ -74,7 +73,6 @@ from .reference import (
     format_quote_age,
     get_reference_product,
     quote_ages,
-    warning_summary,
 )
 from .settings import (
     ALLOWED_ALPHAS,
@@ -91,30 +89,23 @@ from .settings import (
     set_autostart,
 )
 from .trading_calendar import (
+    bundled_calendar_sha256,
     calendar_covers,
     calendar_status,
     is_trading_holiday,
+    normalized_calendar_sha256,
     parse_calendar_text,
     reload_calendar,
 )
+from .update_ui import UpdateActionsMixin
 from .updater import (
     GITHUB_REPO,
-    RELEASES_PAGE_URL,
     UPDATE_KEY_ID,
-    UpdateCancelled,
     UpdateInfo,
-    can_self_update,
-    cleanup_update_artifacts,
     consume_update_notice,
-    current_install_dir,
-    download_update,
-    fetch_latest_update,
-    install_downloaded_update,
-    is_frozen_app,
     mark_update_ready,
 )
 from . import theme
-from .widgets import SHADOW_MARGIN
 from .window import OverlayWindow
 
 log = logging.getLogger(__name__)
@@ -156,7 +147,7 @@ ALERT_REFRESH_SECONDS = 10
 LONG_HOLIDAY_GAP_HOURS = 72
 RECENT_ESTIMATE_HOURS = 6
 HISTORY_CACHE_TTL_SECONDS = 12 * 3600
-MAX_ALERT_HISTORY = 20
+MAX_ALERT_HISTORY = 200
 REMOTE_CALENDAR_URL = (
     "https://raw.githubusercontent.com/likanchen/gold-pulse/main/goldpulse/holidays.json"
 )
@@ -233,7 +224,11 @@ class UpdateBridge(QObject):
     download_failed = Signal(str)
 
 
-class GoldPulseController(QObject):
+class GoldPulseController(
+    UpdateActionsMixin, HistoryActionsMixin, SettingsActionsMixin, QObject
+):
+    proxy_probe_finished = Signal(bool, str)
+
     def __init__(
         self,
         app: QApplication,
@@ -274,6 +269,7 @@ class GoldPulseController(QObject):
         self.update_bridge.progress.connect(self._on_update_progress)
         self.update_bridge.downloaded.connect(self._on_update_downloaded)
         self.update_bridge.download_failed.connect(self._on_update_download_failed)
+        self.proxy_probe_finished.connect(self._on_proxy_probe_finished)
 
         self._snapshot: Snapshot | None = None
         self._ready = False
@@ -324,6 +320,8 @@ class GoldPulseController(QObject):
         self._update_check_etag = ""
         self._startup_update_notice = None
         self._snooze_resume_pending = False
+        self._proxy_testing = False
+        self._init_price_history()
         self._load_reference_state()
 
         self.tray: QSystemTrayIcon | None = None
@@ -412,6 +410,21 @@ class GoldPulseController(QObject):
         self.act_settings = QAction("设置中心…", self.menu)
         self.act_settings.triggered.connect(self._on_settings_center_triggered)
         self.menu.addAction(self.act_settings)
+
+        self.settings_menu = self.menu.addMenu("设置管理")
+        self._style_menu(self.settings_menu)
+        self.act_export_settings = QAction("导出设置…", self.settings_menu)
+        self.act_export_settings.triggered.connect(self._on_export_settings_triggered)
+        self.settings_menu.addAction(self.act_export_settings)
+        self.act_import_settings = QAction("导入设置…", self.settings_menu)
+        self.act_import_settings.triggered.connect(self._on_import_settings_triggered)
+        self.settings_menu.addAction(self.act_import_settings)
+        self.act_reset_settings = QAction("恢复默认设置…", self.settings_menu)
+        self.act_reset_settings.triggered.connect(self._on_reset_settings_triggered)
+        self.settings_menu.addAction(self.act_reset_settings)
+        self.act_test_proxy = QAction("测试当前代理连接…", self.settings_menu)
+        self.act_test_proxy.triggered.connect(self._on_test_proxy_triggered)
+        self.settings_menu.addAction(self.act_test_proxy)
         self.menu.addSeparator()
 
         self.act_top = QAction("始终置顶", self.menu)
@@ -483,6 +496,18 @@ class GoldPulseController(QObject):
         self.act_fetch_calendar = QAction("从 GitHub 更新休市日历…", self.reference_menu)
         self.act_fetch_calendar.triggered.connect(self._on_fetch_calendar_triggered)
         self.reference_menu.addAction(self.act_fetch_calendar)
+
+        self.history_menu = self.menu.addMenu("历史与导出")
+        self._style_menu(self.history_menu)
+        self.act_history = QAction("历史记录（多日行情 / 提醒）…", self.history_menu)
+        self.act_history.triggered.connect(self._on_history_triggered)
+        self.history_menu.addAction(self.act_history)
+        self.act_export_price_history = QAction("导出多日行情 CSV…", self.history_menu)
+        self.act_export_price_history.triggered.connect(self._on_export_price_history)
+        self.history_menu.addAction(self.act_export_price_history)
+        self.act_export_alert_history = QAction("导出提醒记录 CSV…", self.history_menu)
+        self.act_export_alert_history.triggered.connect(self._on_export_alert_history)
+        self.history_menu.addAction(self.act_export_alert_history)
 
         self.alert_menu = self.menu.addMenu("到价提醒")
         self._style_menu(self.alert_menu)
@@ -800,6 +825,19 @@ class GoldPulseController(QObject):
                 "系统托盘不可用；开启后将没有入口再次关闭点击穿透。",
             )
             return
+        if enabled and not self.settings.click_through_confirmed:
+            answer = QMessageBox.question(
+                self.window,
+                "开启点击穿透",
+                "开启后鼠标点击会直接落到悬浮窗下层，无法再点击悬浮窗本身。\n"
+                "请通过系统托盘右键菜单关闭点击穿透。\n\n确认开启？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._sync_menu_checks()
+                return
+            self.settings.click_through_confirmed = True
         self.settings.click_through = enabled
         self.window.set_click_through(enabled)
         self._save_settings()
@@ -1303,165 +1341,6 @@ class GoldPulseController(QObject):
             pass
 
     # ---- OTA 更新（GitHub Release） ---------------------------------------
-    def _auto_check_updates(self) -> None:
-        if self._quitting or not self.settings.auto_check_updates:
-            return
-        if time.time() < float(self.settings.update_retry_at or 0.0):
-            log.info(
-                "自动检查更新处于失败退避期，延后到 %s",
-                time.strftime(
-                    "%Y-%m-%d %H:%M:%S",
-                    time.localtime(float(self.settings.update_retry_at)),
-                ),
-            )
-            return
-        self._start_update_check(silent=True)
-
-    def _on_check_update_triggered(self, checked: bool = False) -> None:
-        self._start_update_check(silent=False)
-
-    def _start_update_check(self, *, silent: bool) -> None:
-        if self._update_checking or self._update_downloading:
-            return
-        self._update_check_silent = bool(silent)
-        self._update_checking = True
-        self._last_update_error = ""
-        self._sync_menu_checks()
-        bridge = self.update_bridge
-        current = __version__
-        etag = self.settings.update_etag or ""
-        self._update_check_etag = etag
-
-        def worker() -> None:
-            meta: dict[str, str] = {}
-            try:
-                info = fetch_latest_update(
-                    current, timeout=8.0, etag=etag, state=meta
-                )
-            except Exception as exc:  # noqa: BLE001
-                if meta.get("etag") is not None:
-                    self._update_check_etag = str(meta.get("etag") or "")
-                bridge.check_failed.emit(str(exc) or "检查更新失败")
-            else:
-                self._update_check_etag = str(meta.get("etag") or "")
-                bridge.checked.emit(info)
-
-        self._update_thread = threading.Thread(
-            target=worker, name="goldpulse-update-check", daemon=True
-        )
-        self._update_thread.start()
-
-    def _on_update_checked(self, info: object) -> None:
-        self._update_checking = False
-        self._last_update_check_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
-        self._last_update_error = ""
-        self.settings.update_last_check = self._last_update_check_at
-        self.settings.update_failure_count = 0
-        self.settings.update_retry_at = 0.0
-        if self._update_check_etag:
-            self.settings.update_etag = self._update_check_etag[:256]
-        self._save_settings()
-        self._update_available = info if isinstance(info, UpdateInfo) else None
-        self._sync_menu_checks()
-        update = self._update_available
-        if update is None:
-            log.info("检查更新：当前已是最新版本 v%s", __version__)
-            if not self._update_check_silent:
-                self._show_info("检查更新", f"当前已是最新版本 v{__version__}。")
-            return
-        log.info("发现新版本 v%s", update.version)
-        if self._update_check_silent:
-            if update.version == self.settings.update_skipped_version:
-                log.info("自动检查已跳过用户忽略的版本 v%s", update.version)
-                return
-            if self.tray is not None:
-                self.tray.showMessage(
-                    "金脉 · 发现新版本",
-                    f"v{update.version} 已发布；右键菜单 → 更新 → 检查更新…",
-                    QSystemTrayIcon.MessageIcon.Information,
-                    8000,
-                )
-            return
-        self._show_update_dialog()
-
-    def _on_update_check_failed(self, message: str) -> None:
-        self._update_checking = False
-        self._last_update_check_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
-        self._last_update_error = message
-        self.settings.update_last_check = self._last_update_check_at
-        failures = max(0, int(self.settings.update_failure_count or 0)) + 1
-        self.settings.update_failure_count = min(20, failures)
-        delay = min(3600.0, 300.0 * (2 ** min(8, failures - 1)))
-        self.settings.update_retry_at = time.time() + delay
-        if self._update_check_etag:
-            self.settings.update_etag = self._update_check_etag[:256]
-        self._save_settings()
-        log.info("检查更新失败: %s", message)
-        self._sync_menu_checks()
-        if not self._update_check_silent:
-            self._notify("检查更新失败", message)
-
-    def _show_update_dialog(self) -> None:
-        update = self._update_available
-        if update is None:
-            return
-        dialog = UpdateDialog(self.window, update, __version__, can_self_update())
-        dialog.exec()
-        if dialog.choice == "install":
-            self._start_update_download(update)
-        elif dialog.choice == "open":
-            QDesktopServices.openUrl(QUrl(update.html_url))
-        elif dialog.choice == "skip":
-            self.settings.update_skipped_version = update.version
-            self._save_settings()
-            self._sync_menu_checks()
-            log.info("用户选择跳过版本 v%s", update.version)
-
-    def _on_auto_check_updates_toggled(self, checked: bool) -> None:
-        self.settings.auto_check_updates = bool(checked)
-        self._save_settings()
-        self._sync_menu_checks()
-
-    def _on_open_releases_triggered(self, checked: bool = False) -> None:
-        QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL))
-
-    def _display_update_notice(self) -> None:
-        notice = self._startup_update_notice
-        self._startup_update_notice = None
-        if notice is None:
-            return
-        if notice.kind == "success":
-            log.info("更新成功: %s", notice.message)
-            if self.tray is not None:
-                self.tray.showMessage(
-                    "金脉 · 更新完成",
-                    notice.message,
-                    QSystemTrayIcon.MessageIcon.Information,
-                    8000,
-                )
-            elif self.window.isVisible():
-                self._show_info(notice.title, notice.message)
-        else:
-            log.warning("更新失败提示: %s", notice.message)
-            if self.window.isVisible():
-                QMessageBox.warning(self.window, notice.title, notice.message)
-            elif self.tray is not None:
-                self.tray.showMessage(
-                    notice.title,
-                    notice.message,
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    10000,
-                )
-
-    def _cleanup_update_artifacts(self) -> None:
-        try:
-            install_dir = current_install_dir() if is_frozen_app() else None
-            removed = cleanup_update_artifacts(self.store.home, install_dir)
-            if removed:
-                log.info("清理更新残留: %s", "、".join(removed))
-        except Exception:  # noqa: BLE001
-            log.debug("清理更新残留失败", exc_info=True)
-
     def _apply_proxy_env(self) -> None:
         url = (self.settings.proxy_url or "").strip()
         names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
@@ -1526,6 +1405,11 @@ class GoldPulseController(QObject):
         try:
             text = self._fetch_remote_calendar_text()
             parse_calendar_text(text)
+            if normalized_calendar_sha256(text) != bundled_calendar_sha256():
+                raise ValueError(
+                    "远端日历与本版本内置日历的固定 SHA-256 不一致，已拒绝替换；"
+                    "请先更新 GoldPulse 版本"
+                )
             user_path = self.store.home / "holidays.json"
             _atomic_write_text(user_path, text)
             status = reload_calendar(user_path=user_path)
@@ -1593,126 +1477,6 @@ class GoldPulseController(QObject):
     def _on_alert_snooze_clear(self) -> None:
         self._set_alert_snooze_until(0.0)
         log.info("到价提醒已恢复检查")
-
-    def _start_update_download(self, update: UpdateInfo) -> None:
-        if self._update_downloading or update is None:
-            return
-        self._update_downloading = True
-        self._download_cancel.clear()
-        self._last_update_error = ""
-        self._sync_menu_checks()
-        updates_dir = self.store.home / "updates"
-        updates_dir.mkdir(parents=True, exist_ok=True)
-
-        dialog = QProgressDialog(
-            f"正在下载新版本 v{update.version}…", "取消", 0, 100, self.window
-        )
-        dialog.setWindowTitle("正在更新金脉")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumDuration(0)
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.canceled.connect(self._on_cancel_update_download)
-        dialog.show()
-        self._progress_dialog = dialog
-        bridge = self.update_bridge
-        cancel_event = self._download_cancel
-
-        def progress(done: int, total: int) -> None:
-            bridge.progress.emit(int(done), int(total or 0))
-
-        def worker() -> None:
-            try:
-                path = download_update(
-                    update,
-                    updates_dir,
-                    timeout=120.0,
-                    progress=progress,
-                    cancel_check=cancel_event.is_set,
-                )
-            except UpdateCancelled:
-                bridge.download_failed.emit("__cancelled__")
-            except Exception as exc:  # noqa: BLE001
-                bridge.download_failed.emit(str(exc) or "更新下载失败")
-            else:
-                bridge.downloaded.emit(update, path)
-
-        self._update_download_thread = threading.Thread(
-            target=worker, name="goldpulse-update-download", daemon=True
-        )
-        self._update_download_thread.start()
-
-    def _on_cancel_update_download(self) -> None:
-        self._download_cancel.set()
-        if self._progress_dialog is not None:
-            self._progress_dialog.setLabelText("正在取消下载…")
-
-    def _on_update_progress(self, done: int, total: int) -> None:
-        dialog = self._progress_dialog
-        if dialog is None:
-            return
-        if total > 0:
-            dialog.setMaximum(total)
-            dialog.setValue(min(done, total))
-            dialog.setLabelText(
-                f"正在下载更新… {done / (1024 * 1024):.1f} / "
-                f"{total / (1024 * 1024):.1f} MB"
-            )
-        else:
-            dialog.setMaximum(0)
-            dialog.setLabelText(f"正在下载更新… {done / (1024 * 1024):.1f} MB")
-
-    def _close_progress_dialog(self) -> None:
-        dialog = self._progress_dialog
-        self._progress_dialog = None
-        if dialog is not None:
-            try:
-                dialog.close()
-                dialog.deleteLater()
-            except Exception:  # pragma: no cover
-                pass
-
-    def _on_update_downloaded(self, info: object, path: object) -> None:
-        self._update_downloading = False
-        self._close_progress_dialog()
-        self._sync_menu_checks()
-        if not isinstance(info, UpdateInfo):
-            return
-        path = Path(path)
-        self._last_update_download_path = path
-        log.info("更新包下载并校验完成: %s", path)
-        answer = QMessageBox.question(
-            self.window,
-            "更新包已下载",
-            f"v{info.version} 已下载并通过 SHA-256 校验。\n"
-            "是否立即退出当前程序并安装更新？\n配置与缓存目录不会变动。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        ok, message = self._install_update(info, path)
-        if not ok:
-            self._notify("无法安装更新", message)
-            return
-        log.info("准备退出并应用更新: %s", message)
-        self.quit()
-
-    def _on_update_download_failed(self, message: str) -> None:
-        self._update_downloading = False
-        self._close_progress_dialog()
-        self._sync_menu_checks()
-        if message == "__cancelled__":
-            log.info("用户取消更新下载")
-            return
-        self._last_update_error = message
-        log.warning("更新下载失败: %s", message)
-        self._notify("更新下载失败", message)
-
-    def _install_update(self, update: UpdateInfo, zip_path: Path) -> tuple[bool, str]:
-        if not is_frozen_app():
-            return False, "当前为源码运行模式，不能自动替换程序；请手动解压更新包。"
-        return install_downloaded_update(Path(zip_path), update, self.store.home)
 
     def _on_autostart_triggered(self, checked: bool) -> None:
         try:
@@ -1867,12 +1631,21 @@ class GoldPulseController(QObject):
             QMessageBox.warning(self.window, title, text)
         elif self.tray is not None:
             self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Warning, 5000)
+        else:
+            self._toast_fallback(title, text)
 
     def _show_info(self, title: str, text: str) -> None:
         if self.window.isVisible():
             QMessageBox.information(self.window, title, text)
         elif self.tray is not None:
             self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 6000)
+        else:
+            self._toast_fallback(title, text)
+
+    def _toast_fallback(self, title: str, text: str) -> None:
+        log.info("通知（%s）：%s", title, text)
+        if not show_windows_toast(title, text):
+            log.debug("Windows Toast 不可用或启动失败，仅记录日志")
 
     # ------------------------------------------------------------------
     # 显隐与退出
@@ -1949,6 +1722,7 @@ class GoldPulseController(QObject):
             if self._snapshot is not None:
                 self.store.save_cache(self._snapshot)
             self._save_reference_state(force=True)
+            self._save_price_history(force=True)
             if self.tray is not None:
                 self.tray.hide()
             self.window.prepare_quit()
@@ -1985,6 +1759,7 @@ class GoldPulseController(QObject):
         self._last_snapshot_ok_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
         self._reconcile_mode(tick_dir=tick_dir, force_normal=True)
         self._maybe_save_cache(snapshot)
+        self._record_price_history(snapshot)
         log.info(
             "行情更新 price=%.2f high=%.2f low=%.2f prev=%.2f points=%d time=%s state=%s sync=%s source=%s",
             snapshot.price,
@@ -2710,6 +2485,7 @@ def run(argv: list[str] | None = None) -> int:
 
     controller = GoldPulseController(app, store=store)
     exit_code = app.exec()
+    del controller
     if lock is not None:
         lock.unlock()
     return exit_code
@@ -2748,7 +2524,10 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         GITHUB_REPO,
         UPDATE_KEY_ID,
         UPDATE_PUBLIC_MODULUS,
+        current_install_dir,
+        is_frozen_app,
         parse_version,
+        update_helper_path,
     )
 
     report_path = os.environ.get("GOLDPULSE_SELFTEST_LOG")
@@ -2774,6 +2553,9 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert controller.act_reference_params and controller.act_alert_paused, "新设置菜单缺失"
         assert GITHUB_REPO == "likanchen/gold-pulse" and parse_version(__version__), "OTA 配置缺失"
         assert UPDATE_KEY_ID and UPDATE_PUBLIC_MODULUS.bit_length() >= 3072, "OTA 签名公钥缺失"
+        if is_frozen_app():
+            assert update_helper_path(current_install_dir()) is not None, "更新辅助程序缺失"
+        assert controller.act_click_through and controller.act_history, "新增菜单缺失"
         assert controller.act_check_update.text().startswith("检查更新"), "更新菜单缺失"
 
         def checked_alphas() -> list[float]:

@@ -1,10 +1,10 @@
-from __future__ import annotations
-
 """使用本地 RSA 私钥为发布 ZIP 生成 base64 签名（上传为 <zip>.sig）。
 
 私钥绝不能提交到仓库；CI 通过 UPDATE_SIGNING_KEY secret 提供，本地发版时
 通过 --key 指向仓库外的 PEM 文件。
 """
+
+from __future__ import annotations
 
 import argparse
 import base64

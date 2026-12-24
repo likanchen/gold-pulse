@@ -1,6 +1,10 @@
 __pycache__/
 *.pyc
 .venv/
+.pip-audit-cache/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
 build/
 build_*/
 build_specs/

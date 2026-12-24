@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QPoint, QRect, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
@@ -1366,7 +1366,7 @@ class UiTests(unittest.TestCase):
         self.assertTrue(ctrl.settings.auto_check_updates)
         self.assertTrue(ctrl.act_auto_check_updates.isChecked())
 
-        with patch("goldpulse.app.fetch_latest_update", return_value=None) as fetch, \
+        with patch("goldpulse.update_ui.fetch_latest_update", return_value=None) as fetch, \
                 patch.object(ctrl, "_show_info") as show_info:
             ctrl.act_check_update.trigger()
             self.assertTrue(ctrl._update_checking)
@@ -1385,7 +1385,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(ctrl.act_check_update.text(), "检查更新…")
 
         with patch.object(ctrl, "_notify") as notify, \
-                patch("goldpulse.app.fetch_latest_update", side_effect=RuntimeError("boom")):
+                patch("goldpulse.update_ui.fetch_latest_update", side_effect=RuntimeError("boom")):
             ctrl._start_update_check(silent=False)
             deadline = time.time() + 3.0
             while ctrl._update_checking and time.time() < deadline:
@@ -1408,8 +1408,8 @@ class UiTests(unittest.TestCase):
         ctrl = self.controller
         ctrl._update_check_silent = False
         with patch.object(ctrl, "_start_update_download") as download, \
-                patch("goldpulse.app.can_self_update", return_value=True), \
-                patch("goldpulse.app.UpdateDialog", FakeUpdateDialog):
+                patch("goldpulse.update_ui.can_self_update", return_value=True), \
+                patch("goldpulse.update_ui.UpdateDialog", FakeUpdateDialog):
             FakeUpdateDialog.choice_to_return = "install"
             ctrl._update_check_silent = True
             ctrl._on_update_checked(SAMPLE_UPDATE)
@@ -1421,20 +1421,20 @@ class UiTests(unittest.TestCase):
             ctrl._show_update_dialog()
             download.assert_called_once_with(SAMPLE_UPDATE)
 
-        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
-                patch("goldpulse.app.QDesktopServices.openUrl") as open_url:
+        with patch("goldpulse.update_ui.UpdateDialog", FakeUpdateDialog), \
+                patch("goldpulse.update_ui.QDesktopServices.openUrl") as open_url:
             FakeUpdateDialog.choice_to_return = "open"
             ctrl._show_update_dialog()
             open_url.assert_called_once()
             self.assertEqual(str(open_url.call_args.args[0].toString()), SAMPLE_UPDATE.html_url)
 
-        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
+        with patch("goldpulse.update_ui.UpdateDialog", FakeUpdateDialog), \
                 patch.object(ctrl, "_start_update_download") as download:
             FakeUpdateDialog.choice_to_return = "later"
             ctrl._show_update_dialog()
             download.assert_not_called()
 
-        with patch("goldpulse.app.QDesktopServices.openUrl") as open_url:
+        with patch("goldpulse.update_ui.QDesktopServices.openUrl") as open_url:
             ctrl._on_open_releases_triggered()
             self.assertIn("github.com/likanchen/gold-pulse", open_url.call_args.args[0].toString())
 
@@ -1474,9 +1474,9 @@ class UiTests(unittest.TestCase):
             progress(1024 * 1024, 2 * 1024 * 1024)
             return fake_path
 
-        with patch("goldpulse.app.download_update", side_effect=fake_download), \
+        with patch("goldpulse.update_ui.download_update", side_effect=fake_download), \
                 patch(
-                    "goldpulse.app.QMessageBox.question",
+                    "goldpulse.update_ui.QMessageBox.question",
                     return_value=QMessageBox.StandardButton.No,
                 ):
             ctrl._start_update_download(SAMPLE_UPDATE)
@@ -1491,7 +1491,7 @@ class UiTests(unittest.TestCase):
         self.assertTrue(ctrl.act_check_update.isEnabled())
 
         with patch(
-            "goldpulse.app.QMessageBox.question",
+            "goldpulse.update_ui.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ), patch.object(ctrl, "_install_update", return_value=(True, "script")) as install, \
                 patch.object(ctrl, "quit") as quit_app:
@@ -1563,7 +1563,7 @@ class UiTests(unittest.TestCase):
                 self.assertIsNotNone(notice)
                 self.assertEqual(notice.kind, "failed")
                 self.assertIn("installer failed", notice.message)
-                with patch("goldpulse.app.QMessageBox.warning") as warning:
+                with patch("goldpulse.update_ui.QMessageBox.warning") as warning:
                     controller._display_update_notice()
                 warning.assert_called_once()
                 self.assertIn("更新", warning.call_args.args[1])
@@ -1600,7 +1600,7 @@ class UiTests(unittest.TestCase):
         ctrl._on_update_checked(SAMPLE_UPDATE)
         ctrl.tray.showMessage.assert_called_once()
 
-        with patch("goldpulse.app.UpdateDialog", FakeUpdateDialog), \
+        with patch("goldpulse.update_ui.UpdateDialog", FakeUpdateDialog), \
                 patch.object(ctrl, "_start_update_download") as download:
             FakeUpdateDialog.choice_to_return = "skip"
             ctrl._show_update_dialog()
@@ -1732,6 +1732,166 @@ class UiTests(unittest.TestCase):
         self.assertTrue((self.store.home / "holidays.json").is_file())
         show_info.assert_called_once()
         self.assertIn("休市日历已更新", show_info.call_args.args[0])
+
+    def test_calendar_fetch_rejects_content_not_matching_pinned_hash(self):
+        ctrl = self.controller
+        bundled = (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
+        with patch.object(ctrl, "_fetch_remote_calendar_text", return_value=bundled + "\n"), \
+                patch.object(ctrl, "_notify") as notify:
+            ctrl._on_fetch_calendar_triggered()
+        notify.assert_called_once()
+        self.assertIn("SHA-256", notify.call_args.args[1])
+        self.assertFalse((self.store.home / "holidays.json").exists())
+
+    def test_settings_export_import_and_reset(self):
+        ctrl = self.controller
+        env_names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
+        saved_env = {name: os.environ.get(name) for name in env_names}
+        path = Path(self._tmp.name) / "settings-export.json"
+        try:
+            ctrl.settings.background_alpha = 0.77
+            ctrl.settings.refresh_seconds = 30
+            ctrl.settings.proxy_url = "http://127.0.0.1:7890"
+            ok, message = ctrl._export_settings_to(path)
+            self.assertTrue(ok, message)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["settings"]["background_alpha"], 0.77)
+            self.assertEqual(data["settings"]["refresh_seconds"], 30)
+
+            data["settings"].update(
+                {
+                    "display_mode": "minimal",
+                    "minimal_alpha": 0.4,
+                    "alert_upper": 800.0,
+                    "proxy_url": "http://127.0.0.1:9999",
+                }
+            )
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with patch("goldpulse.settings_actions.autostart_supported", return_value=False):
+                ok, message = ctrl._import_settings_from(path)
+            self.assertTrue(ok, message)
+            self.assertEqual(ctrl.settings.display_mode, "minimal")
+            self.assertAlmostEqual(ctrl.settings.minimal_alpha, 0.4)
+            self.assertEqual(ctrl.settings.alert_upper, 800.0)
+            self.assertEqual(ctrl.settings.proxy_url, "http://127.0.0.1:9999")
+            self.assertTrue(ctrl.window._ghost)
+            self.assertEqual(os.environ.get("HTTPS_PROXY"), "http://127.0.0.1:9999")
+            self.assertEqual(self.store.load().display_mode, "minimal")
+
+            with patch("goldpulse.settings_actions.autostart_supported", return_value=False), \
+                    patch(
+                        "goldpulse.settings_actions.QMessageBox.question",
+                        return_value=QMessageBox.StandardButton.Yes,
+                    ), patch.object(ctrl, "_show_info") as show_info:
+                ctrl._on_reset_settings_triggered()
+            self.assertEqual(ctrl.settings.display_mode, "full")
+            self.assertEqual(ctrl.settings.refresh_seconds, 10)
+            self.assertIsNone(ctrl.settings.alert_upper)
+            self.assertEqual(ctrl.settings.proxy_url, "")
+            self.assertFalse(ctrl.window._ghost)
+            self.assertNotEqual(os.environ.get("HTTPS_PROXY"), "http://127.0.0.1:9999")
+            show_info.assert_called_once()
+        finally:
+            for name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_proxy_test_thread_and_result_feedback(self):
+        ctrl = self.controller
+        with patch("goldpulse.settings_actions.threading.Thread") as thread:
+            ctrl._proxy_testing = False
+            ctrl._on_test_proxy_triggered()
+            thread.assert_called_once()
+            self.assertTrue(ctrl._proxy_testing)
+            self.assertEqual(thread.call_args.kwargs["args"], ((ctrl.settings.proxy_url or "").strip(),))
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_proxy_probe_finished(True, "连接成功")
+            self.assertFalse(ctrl._proxy_testing)
+            notify.assert_called_once_with("代理连接测试成功", "连接成功")
+        with patch("goldpulse.settings_actions.probe_proxy", return_value=(False, "连接失败")), \
+                patch.object(ctrl, "_notify") as notify:
+            ctrl._run_proxy_probe("http://127.0.0.1:7890")
+            self.app.processEvents()
+            notify.assert_called_once_with("代理连接测试失败", "连接失败")
+
+    def test_daily_history_records_restores_and_exports(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.classify_market_state", return_value="trading"):
+            ctrl._on_snapshot(mock_snapshot(779.0))
+        ctrl._save_price_history(force=True)
+        self.assertTrue(self.store.price_history_path.is_file())
+        day = ctrl._snapshot.quote_time[:10]
+        self.assertIn(day, ctrl._price_history)
+        self.assertGreaterEqual(ctrl._price_history[day]["samples"], 1)
+
+        second = GoldPulseController(
+            self.app, store=self.store, start_feed=False, show_window=False
+        )
+        try:
+            self.assertIn(day, second._price_history)
+        finally:
+            second._shutdown()
+
+        price_csv = Path(self._tmp.name) / "prices.csv"
+        with patch(
+            "goldpulse.history_ui.QFileDialog.getSaveFileName",
+            return_value=(str(price_csv), ""),
+        ), patch.object(ctrl, "_show_info") as show_info:
+            self.assertTrue(ctrl._on_export_price_history())
+            show_info.assert_called_once()
+        self.assertTrue(price_csv.is_file())
+        self.assertIn("date,open,high,low,close", price_csv.read_text(encoding="utf-8-sig"))
+
+        alert_csv = Path(self._tmp.name) / "alerts.csv"
+        ctrl.settings.alert_history = [
+            {
+                "time": "2026-12-23 10:00:00",
+                "kind": "upper",
+                "source": "AU9999 现价",
+                "price": 780.0,
+                "target": 780.0,
+                "muted": False,
+            }
+        ]
+        with patch(
+            "goldpulse.history_ui.QFileDialog.getSaveFileName",
+            return_value=(str(alert_csv), ""),
+        ), patch.object(ctrl, "_show_info") as show_info:
+            self.assertTrue(ctrl._on_export_alert_history())
+            show_info.assert_called_once()
+        self.assertTrue(alert_csv.is_file())
+        self.assertIn("2026-12-23 10:00:00", alert_csv.read_text(encoding="utf-8-sig"))
+
+    def test_history_dialog_displays_rows_and_export_buttons(self):
+        from goldpulse.dialogs import HistoryDialog
+
+        calls: list[str] = []
+        dialog = HistoryDialog(
+            None,
+            [
+                {
+                    "date": "2026-12-23",
+                    "open": 779.0,
+                    "high": 780.0,
+                    "low": 778.0,
+                    "close": 779.5,
+                    "samples": 3,
+                    "change_pct": 0.5,
+                }
+            ],
+            "到价提醒示例",
+            on_export_prices=lambda: calls.append("prices"),
+            on_export_alerts=lambda: calls.append("alerts"),
+        )
+        self.assertEqual(dialog.price_table.rowCount(), 1)
+        self.assertEqual(dialog.price_table.item(0, 0).text(), "2026-12-23")
+        self.assertTrue(dialog.export_prices_btn.isEnabled())
+        self.assertTrue(dialog.export_alerts_btn.isEnabled())
+        dialog.export_prices_btn.click()
+        dialog.export_alerts_btn.click()
+        self.assertEqual(calls, ["prices", "alerts"])
 
     def test_ghost_corner_position_stays_flush_after_restart(self):
         ctrl = self.controller
@@ -1983,6 +2143,7 @@ class UiTests(unittest.TestCase):
         ctrl.tray = MagicMock()
         ctrl._sync_menu_checks()
         self.assertTrue(ctrl.act_click_through.isEnabled())
+        ctrl.settings.click_through_confirmed = True
         with patch("goldpulse.window._set_hwnd_click_through", return_value=True) as helper:
             ctrl.act_click_through.trigger()
             self.assertTrue(ctrl.settings.click_through)
@@ -2010,6 +2171,48 @@ class UiTests(unittest.TestCase):
             self.assertTrue(
                 any(call.args[1] is False for call in helper.call_args_list)
             )
+
+    def test_click_through_first_enable_requires_confirmation(self):
+        ctrl = self.controller
+        ctrl.tray = MagicMock()
+        ctrl._sync_menu_checks()
+        with patch("goldpulse.window._set_hwnd_click_through", return_value=True), \
+                patch(
+                    "goldpulse.app.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.No,
+                ) as question:
+            ctrl.act_click_through.trigger()
+            question.assert_called_once()
+            self.assertFalse(ctrl.settings.click_through)
+            self.assertFalse(ctrl.settings.click_through_confirmed)
+            self.assertFalse(ctrl.window._click_through)
+            self.assertFalse(ctrl.act_click_through.isChecked())
+        with patch("goldpulse.window._set_hwnd_click_through", return_value=True), \
+                patch(
+                    "goldpulse.app.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ) as question:
+            ctrl.act_click_through.trigger()
+            question.assert_called_once()
+            self.assertTrue(ctrl.settings.click_through)
+            self.assertTrue(ctrl.settings.click_through_confirmed)
+            self.assertTrue(ctrl.window._click_through)
+            self.assertTrue(self.store.load().click_through_confirmed)
+            ctrl.act_click_through.trigger()
+        self.assertFalse(ctrl.settings.click_through)
+
+    def test_notification_falls_back_to_toast_without_tray_or_visible_window(self):
+        ctrl = self.controller
+        ctrl.hide_window()
+        ctrl.tray = None
+        with patch("goldpulse.app.show_windows_toast", return_value=True) as toast, \
+                patch("goldpulse.app.QMessageBox.warning") as warning:
+            ctrl._notify("标题", "内容")
+            toast.assert_called_once_with("标题", "内容")
+            warning.assert_not_called()
+        with patch("goldpulse.app.show_windows_toast", return_value=True) as toast:
+            ctrl._show_info("信息", "完成")
+        toast.assert_called_once_with("信息", "完成")
 
     def test_click_through_auto_disabled_at_startup_without_tray(self):
         with tempfile.TemporaryDirectory() as tmp:

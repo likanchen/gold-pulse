@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSlider,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -433,3 +436,87 @@ class SettingsDialog(QDialog):
             "auto_check_updates": self.auto_update_check.isChecked(),
             "proxy_url": self.proxy_edit.text().strip(),
         }
+
+
+class HistoryDialog(QDialog):
+    """展示多日行情摘要与到价提醒历史，可导出 CSV。"""
+
+    def __init__(
+        self,
+        parent=None,
+        rows: list[dict] | None = None,
+        alert_text: str = "",
+        *,
+        on_export_prices=None,
+        on_export_alerts=None,
+    ) -> None:
+        super().__init__(parent)
+        rows = list(rows or [])
+        self.setWindowTitle("历史与导出")
+        self.setModal(True)
+        self.resize(680, 460)
+        layout = QVBoxLayout(self)
+        header = QLabel(
+            "<b>多日行情摘要与到价提醒记录</b><br>"
+            "行情摘要按北京时间自然日保存最近 90 天；提醒历史保留最近 200 条。"
+        )
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        tabs = QTabWidget(self)
+        self.price_table = QTableWidget(0, 7)
+        self.price_table.setHorizontalHeaderLabels(
+            ["日期", "开盘", "最高", "最低", "收盘", "样本", "较前日"]
+        )
+        self.price_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.price_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.price_table.verticalHeader().setVisible(False)
+        self.price_table.horizontalHeader().setStretchLastSection(True)
+        self.price_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            change = row.get("change_pct")
+            change_text = "—" if change is None else f"{float(change):+.2f}%"
+            values = [
+                str(row.get("date", "")),
+                f"¥{float(row.get('open', 0.0)):.2f}",
+                f"¥{float(row.get('high', 0.0)):.2f}",
+                f"¥{float(row.get('low', 0.0)):.2f}",
+                f"¥{float(row.get('close', 0.0)):.2f}",
+                str(int(row.get("samples", 0))),
+                change_text,
+            ]
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                if column > 0:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
+                self.price_table.setItem(row_index, column, item)
+        self.price_table.resizeColumnsToContents()
+        tabs.addTab(self.price_table, f"多日行情（{len(rows)}）")
+
+        self.alert_view = QPlainTextEdit()
+        self.alert_view.setReadOnly(True)
+        self.alert_view.setPlainText(alert_text or "暂无触发记录。")
+        tabs.addTab(self.alert_view, "到价提醒")
+        layout.addWidget(tabs, 1)
+
+        bottom = QHBoxLayout()
+        self.export_prices_btn = QPushButton("导出行情 CSV…")
+        self.export_prices_btn.setEnabled(bool(rows) and on_export_prices is not None)
+        if on_export_prices is not None:
+            self.export_prices_btn.clicked.connect(lambda: on_export_prices())
+        bottom.addWidget(self.export_prices_btn)
+        self.export_alerts_btn = QPushButton("导出提醒 CSV…")
+        self.export_alerts_btn.setEnabled(
+            bool(alert_text and alert_text != "暂无触发记录。")
+            and on_export_alerts is not None
+        )
+        if on_export_alerts is not None:
+            self.export_alerts_btn.clicked.connect(lambda: on_export_alerts())
+        bottom.addWidget(self.export_alerts_btn)
+        bottom.addStretch(1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        bottom.addWidget(buttons)
+        layout.addLayout(bottom)

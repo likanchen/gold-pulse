@@ -5,9 +5,11 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -24,7 +26,6 @@ from goldpulse.updater import (  # noqa: E402
     UpdateCancelled,
     UpdateError,
     UpdateInfo,
-    build_update_script,
     can_self_update,
     cleanup_update_artifacts,
     consume_update_notice,
@@ -554,55 +555,69 @@ class SignatureAndNoticeTests(KeyPatchedTestCase):
             self.assertTrue(any(item.startswith("stage:") for item in removed))
             self.assertTrue(any(item.startswith("rotate:") for item in removed))
 
-    def test_script_contains_ready_result_and_logging_markers(self):
-        script = build_update_script(
-            Path("D:/Apps/GoldPulse"), Path("D:/Temp/updates/stage-v2"), 1234
-        )
-        self.assertIn("update_ready.json", script)
-        self.assertIn("update_result.json", script)
-        self.assertIn("Write-UpdateResult", script)
-        self.assertIn("new version ready", script)
-        self.assertIn("ready marker not seen", script)
-        self.assertIn("update failed", script)
+    def test_update_helper_source_contains_ready_result_and_rollback_markers(self):
+        source = (ROOT / "tools" / "UpdateHelper.cs").read_text(encoding="utf-8")
+        self.assertIn("update_ready.json", source)
+        self.assertIn("update_result.json", source)
+        self.assertIn("WriteResult", source)
+        self.assertIn("new version ready", source)
+        self.assertIn("ready marker not seen", source)
+        self.assertIn("update failed", source)
+        self.assertIn("RestoreOldVersion", source)
 
 
 class InstallerHelperTests(KeyPatchedTestCase):
-    def test_build_update_script_quotes_paths_and_has_rollback(self):
-        script = build_update_script(
-            Path("D:/Apps/O'Brien/GoldPulse"),
-            Path("D:/Temp/stage-v2"),
-            4321,
-        )
-        self.assertIn("$waitPid = 4321", script)
-        self.assertIn("O''Brien", script)
-        self.assertIn(
-            "Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())", script
-        )
-        self.assertIn("Move-WithRetry -Source $install -Destination $old", script)
-        self.assertIn("Move-WithRetry -Source $stageApp -Destination $install", script)
-        self.assertIn("ProcessStartInfo", script)
-        self.assertIn("$psi.UseShellExecute = $false", script)
-        self.assertIn("[System.Diagnostics.Process]::Start($psi)", script)
-        self.assertIn("restored previous version", script)
-        self.assertIn("Remove-WithRetry -Target $install", script)
-        self.assertIn("apply_update.log", script)
-        self.assertIn("waiting for pid", script)
+    @staticmethod
+    def _csc() -> Path | None:
+        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        for rel in (
+            r"Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+            r"Microsoft.NET\Framework\v4.0.30319\csc.exe",
+        ):
+            candidate = windir / rel
+            if candidate.is_file():
+                return candidate
+        return None
 
-    def test_launch_update_installer_uses_script_directory_as_cwd(self):
+    def _compile_helper(self, root: Path) -> Path:
+        csc = self._csc()
+        if csc is None:
+            self.skipTest("csc.exe from .NET Framework is not available")
+        helper = root / "update_helper.exe"
+        proc = subprocess.run(
+            [
+                str(csc),
+                "/nologo",
+                "/target:winexe",
+                "/optimize+",
+                f"/out:{helper}",
+                str(ROOT / "tools" / "UpdateHelper.cs"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(helper.is_file())
+        return helper
+
+    def test_launch_update_helper_uses_direct_exe_and_helper_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp) / "updates" / "apply_update.ps1"
-            script.parent.mkdir()
-            script.write_text("# test", encoding="utf-8")
-            with patch("goldpulse.updater.shutil.which", return_value="powershell.exe"), \
-                    patch("goldpulse.updater.subprocess.Popen") as popen:
-                updater.launch_update_installer(script)
+            helper = Path(tmp) / "updates" / "update_helper.exe"
+            helper.parent.mkdir()
+            helper.write_bytes(b"helper")
+            install = Path("D:/Apps/O'Brien/GoldPulse")
+            stage = Path("D:/Temp/updates/stage-v2.0.0")
+            with patch("goldpulse.updater.subprocess.Popen") as popen:
+                updater.launch_update_helper(helper, install, stage, 4321)
             args, kwargs = popen.call_args
-            self.assertEqual(kwargs["cwd"], str(script.resolve().parent))
-            self.assertIn("-NoProfile", args[0])
-            self.assertIn("-ExecutionPolicy", args[0])
-            self.assertIn("-WindowStyle", args[0])
-            self.assertEqual(args[0][-2:], ["-File", str(script)])
+            self.assertEqual(
+                args[0],
+                [str(helper), "4321", str(install), str(stage), "GoldPulse.exe"],
+            )
+            self.assertEqual(kwargs["cwd"], str(helper.resolve().parent))
             self.assertEqual(kwargs["stdin"], updater.subprocess.DEVNULL)
+            self.assertNotIn("shell", kwargs)
             if sys.platform == "win32":
                 self.assertEqual(
                     kwargs["creationflags"],
@@ -610,24 +625,102 @@ class InstallerHelperTests(KeyPatchedTestCase):
                     | getattr(updater.subprocess, "CREATE_NO_WINDOW", 0),
                 )
 
-    @unittest.skipUnless(sys.platform == "win32", "requires Windows PowerShell")
-    def test_launch_update_installer_actually_executes_powershell(self):
+    def test_update_helper_exe_compiles_and_rolls_back_on_incomplete_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            script = root / "apply_update.ps1"
-            marker = root / "marker.txt"
-            script.write_text(
-                "Set-Location -LiteralPath ([System.IO.Path]::GetTempPath())\n"
-                "Set-Content -LiteralPath (Join-Path $PSScriptRoot 'marker.txt') "
-                "-Value ('executed pid=' + $PID) -Encoding UTF8\n",
-                encoding="utf-8-sig",
+            helper = self._compile_helper(root)
+            install = root / "install" / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            stage_root = root / "home" / "updates" / "stage-v2.0.0"
+            stage_root.mkdir(parents=True)
+            proc = subprocess.run(
+                [str(helper), "0", str(install), str(stage_root)],
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
-            updater.launch_update_installer(script)
-            deadline = time.time() + 15.0
-            while time.time() < deadline and not marker.exists():
-                time.sleep(0.1)
-            self.assertTrue(marker.is_file(), "PowerShell 更新脚本未实际执行")
-            self.assertIn("executed pid=", marker.read_text(encoding="utf-8-sig"))
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            result = json.loads(
+                (root / "home" / "updates" / "update_result.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("incomplete", result["message"])
+            self.assertEqual((install / "GoldPulse.exe").read_bytes(), b"old-exe")
+            self.assertFalse(list(install.parent.glob("GoldPulse.old-*")))
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows helper exe")
+    def test_update_helper_exe_installs_and_waits_for_ready_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = self._compile_helper(root)
+            csc = self._csc()
+            dummy_src = root / "dummy.cs"
+            dummy_src.write_text(
+                "using System; using System.IO; using System.Threading;\n"
+                "class Dummy {\n"
+                "  static void Main() {\n"
+                "    string p = Environment.GetEnvironmentVariable(\"GOLDPULSE_TEST_READY\");\n"
+                "    if (!String.IsNullOrEmpty(p)) File.WriteAllText(p, \"ready\");\n"
+                "    Thread.Sleep(9000);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            dummy = root / "UpdateDummy.exe"
+            proc = subprocess.run(
+                [str(csc), "/nologo", "/target:winexe", f"/out:{dummy}", str(dummy_src)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            install = root / "install" / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            updates = root / "home" / "updates"
+            stage_root = updates / "stage-v2.0.0"
+            (stage_root / "GoldPulse").mkdir(parents=True)
+            shutil.copy2(dummy, stage_root / "GoldPulse" / "UpdateDummy.exe")
+            ready = updates / "update_ready.json"
+            env = os.environ.copy()
+            env["GOLDPULSE_TEST_READY"] = str(ready)
+            pid = None
+            try:
+                proc = subprocess.run(
+                    [str(helper), "0", str(install), str(stage_root), "UpdateDummy.exe"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(
+                    (updates / "update_result.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(result["status"], "ok")
+                self.assertTrue(ready.is_file())
+                self.assertTrue((install / "UpdateDummy.exe").is_file())
+                self.assertFalse((install / "GoldPulse.exe").exists())
+                self.assertEqual(
+                    (install / "UpdateDummy.exe").read_bytes(), dummy.read_bytes()
+                )
+                self.assertFalse(list(install.parent.glob("GoldPulse.old-*")))
+                log = (updates / "apply_update.log").read_text(encoding="utf-8")
+                self.assertIn("update ok", log)
+                self.assertIn("new version ready", log)
+                match = re.search(r"started new pid (\d+)", log)
+                if match:
+                    pid = int(match.group(1))
+            finally:
+                if pid:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/F"],
+                        capture_output=True,
+                        timeout=15,
+                    )
 
     def test_can_self_update_requires_frozen_layout_and_writable_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -642,7 +735,7 @@ class InstallerHelperTests(KeyPatchedTestCase):
             with patch("goldpulse.updater.current_install_dir", return_value=None):
                 self.assertFalse(can_self_update())
 
-    def test_install_downloaded_update_writes_script_and_stages_files(self):
+    def test_install_downloaded_update_prepares_helper_and_stages_files(self):
         data = make_zip_bytes()
         sha = hashlib.sha256(data).hexdigest()
         update = make_update(sha=sha, size=len(data))
@@ -651,29 +744,52 @@ class InstallerHelperTests(KeyPatchedTestCase):
             install = root / "install" / "GoldPulse"
             (install / "_internal").mkdir(parents=True)
             (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            (install / "update_helper.exe").write_bytes(b"helper-exe")
             zip_path = root / ASSET
             zip_path.write_bytes(data)
             home = root / "home"
             with patch("goldpulse.updater.is_frozen_app", return_value=True), patch(
                 "goldpulse.updater.current_install_dir", return_value=install
-            ), patch("goldpulse.updater.launch_update_installer") as launcher:
-                ok, script = updater.install_downloaded_update(
+            ), patch("goldpulse.updater.launch_update_helper") as launcher:
+                ok, helper_copy = updater.install_downloaded_update(
                     zip_path, update, home, launch=False
                 )
-            self.assertTrue(ok, script)
-            self.assertTrue(Path(script).is_file())
-            text = Path(script).read_text(encoding="utf-8-sig")
-            self.assertIn(str(home / "updates" / "stage-v2.0.0"), text)
-            self.assertIn(str(install), text)
+            self.assertTrue(ok, helper_copy)
+            helper_path = home / "updates" / "update_helper.exe"
+            self.assertEqual(Path(helper_copy), helper_path)
+            self.assertTrue(helper_path.is_file())
+            self.assertEqual(helper_path.read_bytes(), b"helper-exe")
             staged_exe = home / "updates" / "stage-v2.0.0" / "GoldPulse" / "GoldPulse.exe"
             self.assertTrue(staged_exe.is_file())
             self.assertEqual(staged_exe.read_bytes(), b"new-exe")
             launcher.assert_not_called()
+            with patch("goldpulse.updater.is_frozen_app", return_value=True), patch(
+                "goldpulse.updater.current_install_dir", return_value=install
+            ), patch("goldpulse.updater.launch_update_helper") as launcher:
+                ok, helper_copy = updater.install_downloaded_update(
+                    zip_path, update, home, launch=True
+                )
+            self.assertTrue(ok, helper_copy)
+            launcher.assert_called_once_with(
+                helper_path,
+                install,
+                home / "updates" / "stage-v2.0.0",
+                os.getpid(),
+            )
+            self.assertTrue((home / "updates" / "pending_update.json").is_file())
             # 开发/源码运行模式拒绝自动替换
             with patch("goldpulse.updater.is_frozen_app", return_value=False):
                 ok, message = updater.install_downloaded_update(zip_path, update, home)
             self.assertFalse(ok)
             self.assertIn("源码", message)
+            # 安装缺少辅助 exe 时明确拒绝
+            (install / "update_helper.exe").unlink()
+            with patch("goldpulse.updater.is_frozen_app", return_value=True), patch(
+                "goldpulse.updater.current_install_dir", return_value=install
+            ):
+                ok, message = updater.install_downloaded_update(zip_path, update, home)
+            self.assertFalse(ok)
+            self.assertIn("辅助程序", message)
 
 
 if __name__ == "__main__":

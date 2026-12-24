@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Sync version metadata
+        run: python tools/sync_version.py
+      - name: Build portable package (includes tests and self-test)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -UseCurrentPython
+      - name: Sign release ZIP
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if (-not $env:UPDATE_SIGNING_KEY) { throw 'Missing UPDATE_SIGNING_KEY repository secret' }
+          $version = python tools/sync_version.py
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package v$version" }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'update-signing-key.pem'
+          [IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY, (New-Object System.Text.UTF8Encoding($false)))
+          try {
+            python tools/sign_release.py "dist/GoldPulse-portable-v$version.zip" --key $keyPath
+          } finally {
+            Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
+          }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1
+      - name: Smoke test installer install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python tools/sync_version.py
+          $installDir = Join-Path $env:RUNNER_TEMP 'GoldPulse-install-smoke'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'GoldPulse-home-smoke'
+          $report = Join-Path $env:RUNNER_TEMP 'GoldPulse-install-selftest.txt'
+          python tools/smoke_installer.py "dist/GoldPulse-Setup-v$version.exe" $installDir $homeDir $report
+          if ($LASTEXITCODE -ne 0) { throw 'Installer smoke test failed' }
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = python tools/sync_version.py
+          $tag = "v$version"
+          $zip = "dist/GoldPulse-portable-v$version.zip"
+          $installer = "dist/GoldPulse-Setup-v$version.exe"
+          $files = @($zip, "$zip.sig", 'dist/SHA256SUMS.txt')
+          if (Test-Path $installer) { $files += $installer }
+          gh release create $tag @files --target "${{ github.sha }}" --title "GoldPulse $tag" --generate-notes
