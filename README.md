@@ -160,7 +160,7 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 ## 从源码运行
 
-需要 Python 3.10+（已在 Python 3.11 / PySide6 6.5.1 上验证）：
+需要 Python 3.10+（已在 Python 3.11 / PySide6 6.5.1.1 上验证）：
 
 ```powershell
 cd gold-pulse
