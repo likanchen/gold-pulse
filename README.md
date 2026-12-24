@@ -282,6 +282,7 @@ gold-pulse/
 │  ├─ sign_release.py        # 使用仓库外私钥生成 .zip.sig（base64）
 │  ├─ build_installer.ps1    # 生成 Inno Setup 安装器
 │  ├─ UpdateHelper.cs        # 独立更新辅助 exe 的 C# 源码
+│  ├─ smoke_installer.py     # 安装器静默安装/自检/卸载冒烟验证
 │  └─ run_selftest.py        # 打包后自检运行器
 ├─ build.ps1                 # 一键测试并打包
 ├─ installer/GoldPulse.iss   # Inno Setup 安装器脚本
@@ -306,7 +307,7 @@ gold-pulse/
 - 休市日历在线更新增加完整性保护：远端日历必须与本版本内置 `holidays.json` 的固定 SHA-256 一致（仅统一换行差异），否则拒绝替换。
 - 控制器拆分：更新检查/下载/安装/通知移到 `update_ui.py`，历史与导出移到 `history_ui.py`，设置导入导出与代理测试移到 `settings_actions.py`；新增 `notify.py`、`netcheck.py`、`history.py`。
 - 工程质量：接入 Ruff（全仓）与 Mypy（notify/history/netcheck/trading_calendar），CI 在测试和打包前运行静态检查；GitHub Actions 增加发布前安装器静默安装/自检/卸载冒烟验证、每周 `pip-audit` 工作流与 Dependabot 配置。
-- 依赖更新：Pillow 升级到 13.0.0，并记录唯一无修复版本的 Pillow 告警 `GHSA-rr9w-vmjp-9cg9` 为审计忽略项（待上游修复版本发布后移除）。
+- 依赖更新：Pillow 升级到 13.0.0，PySide6 固定为可完整安装的 6.5.1.1（修复 CI 中 6.5.1 缺少 PySide6-Essentials 同版本包的问题）；记录唯一无修复版本的 Pillow 告警 `GHSA-rr9w-vmjp-9cg9` 为审计忽略项（待上游修复版本发布后移除）。
 - 测试：共 167 项；新增 C# 更新辅助真实编译执行、点击穿透确认/Toast、设置导入导出与代理测试、多日历史/CSV、日历哈希校验等回归。
 
 ### v1.10.0
