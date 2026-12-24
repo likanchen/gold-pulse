@@ -47,7 +47,11 @@ from goldpulse.widgets import (  # noqa: E402
     WINDOW_H,
     WINDOW_W,
 )
-from goldpulse.window import EDGE_SNAP_PX, snap_position_to_edges  # noqa: E402
+from goldpulse.window import (  # noqa: E402
+    EDGE_SNAP_PX,
+    click_through_exstyle,
+    snap_position_to_edges,
+)
 from goldpulse.updater import (  # noqa: E402
     UpdateInfo,
     mark_update_ready,
@@ -135,9 +139,10 @@ class FakeUpdateDialog:
 class FakeSettingsDialog:
     values_to_return: dict = {}
 
-    def __init__(self, parent, settings) -> None:
+    def __init__(self, parent, settings, *, tray_available: bool = True) -> None:
         self.parent = parent
         self.settings = settings
+        self.tray_available = tray_available
 
     def exec(self) -> int:
         return 1
@@ -1675,6 +1680,23 @@ class UiTests(unittest.TestCase):
         self.assertEqual(values["minimal_alpha"], 0.25)
         self.assertFalse(values["auto_check_updates"])
         self.assertEqual(values["proxy_url"], "https://proxy.example:8443")
+        self.assertFalse(values["click_through"])
+        with_tray = RealSettingsDialog(
+            None,
+            Settings(click_through=True),
+            tray_available=True,
+        )
+        self.assertTrue(with_tray.click_through_check.isEnabled())
+        self.assertTrue(with_tray.click_through_check.isChecked())
+        self.assertTrue(with_tray.values()["click_through"])
+        without_tray = RealSettingsDialog(
+            None,
+            Settings(click_through=True),
+            tray_available=False,
+        )
+        self.assertFalse(without_tray.click_through_check.isEnabled())
+        self.assertFalse(without_tray.click_through_check.isChecked())
+        self.assertFalse(without_tray.values()["click_through"])
 
     def test_alert_snooze_blocks_trigger_until_cleared(self):
         ctrl = self.controller
@@ -1934,6 +1956,80 @@ class UiTests(unittest.TestCase):
         ctrl._on_position_changed(321, 123)
         loaded = self.store.load()
         self.assertEqual((loaded.x, loaded.y), (321, 123))
+
+    def test_click_through_exstyle_flags(self):
+        self.assertEqual(
+            click_through_exstyle(0x100, True),
+            0x100 | 0x20 | 0x80000,
+        )
+        self.assertEqual(click_through_exstyle(0x80020, False), 0x80000)
+
+    def test_click_through_requires_tray_and_persists(self):
+        ctrl = self.controller
+        ctrl.tray = None
+        ctrl._sync_menu_checks()
+        self.assertFalse(ctrl.act_click_through.isEnabled())
+        with patch.object(ctrl, "_notify") as notify, \
+                patch("goldpulse.window._set_hwnd_click_through") as helper:
+            ctrl.settings.click_through = True
+            ctrl.act_click_through.setChecked(True)
+            ctrl._on_click_through_triggered(True)
+            notify.assert_called_once()
+            helper.assert_not_called()
+        self.assertFalse(ctrl.settings.click_through)
+        self.assertFalse(ctrl.window._click_through)
+        self.assertFalse(self.store.load().click_through)
+
+        ctrl.tray = MagicMock()
+        ctrl._sync_menu_checks()
+        self.assertTrue(ctrl.act_click_through.isEnabled())
+        with patch("goldpulse.window._set_hwnd_click_through", return_value=True) as helper:
+            ctrl.act_click_through.trigger()
+            self.assertTrue(ctrl.settings.click_through)
+            self.assertTrue(ctrl.window._click_through)
+            self.assertTrue(self.store.load().click_through)
+            self.assertTrue(ctrl.act_click_through.isChecked())
+            self.assertIn("点击穿透", ctrl.act_click_through.text())
+            self.assertIn(
+                "点击穿透", ctrl.tray.setToolTip.call_args.args[0]
+            )
+            self.assertTrue(helper.called)
+            self.assertEqual(helper.call_args.args[1], True)
+
+            helper.reset_mock()
+            ctrl.window.set_always_on_top(False)
+            self.app.processEvents()
+            self.assertTrue(
+                any(call.args[1] is True for call in helper.call_args_list)
+            )
+
+            ctrl.act_click_through.trigger()
+            self.assertFalse(ctrl.settings.click_through)
+            self.assertFalse(ctrl.window._click_through)
+            self.assertFalse(self.store.load().click_through)
+            self.assertTrue(
+                any(call.args[1] is False for call in helper.call_args_list)
+            )
+
+    def test_click_through_auto_disabled_at_startup_without_tray(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp))
+            store.save(Settings(click_through=True))
+            with patch(
+                "goldpulse.app.QSystemTrayIcon.isSystemTrayAvailable",
+                return_value=False,
+            ):
+                controller = GoldPulseController(
+                    self.app, store=store, start_feed=False, show_window=False
+                )
+            try:
+                self.assertIsNone(controller.tray)
+                self.assertFalse(controller.settings.click_through)
+                self.assertFalse(store.load().click_through)
+                self.assertFalse(controller.window._click_through)
+                self.assertFalse(controller.act_click_through.isEnabled())
+            finally:
+                controller._shutdown()
 
     def test_show_hide_pauses_feed_and_cache_survives_restart(self):
         ctrl = self.controller

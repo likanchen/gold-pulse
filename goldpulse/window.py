@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
+import ctypes
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
@@ -22,6 +24,67 @@ from .widgets import (
 )
 
 log = logging.getLogger(__name__)
+
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
+GWL_EXSTYLE = -20
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+
+
+def click_through_exstyle(style: int, enabled: bool) -> int:
+    """Compute a Win32 extended window style with click-through hit testing."""
+
+    if enabled:
+        return int(style) | WS_EX_TRANSPARENT | WS_EX_LAYERED
+    return int(style) & ~WS_EX_TRANSPARENT
+
+
+def _set_hwnd_click_through(hwnd: int, enabled: bool) -> bool:
+    """Toggle WS_EX_TRANSPARENT on an existing Windows HWND without recreating it."""
+
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_long = user32.GetWindowLongPtrW
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_long.restype = ctypes.c_ssize_t
+        set_long = user32.SetWindowLongPtrW
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_long.restype = ctypes.c_ssize_t
+        set_window_pos = user32.SetWindowPos
+        set_window_pos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        set_window_pos.restype = ctypes.c_bool
+
+        ctypes.set_last_error(0)
+        style = int(get_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
+        if ctypes.get_last_error() != 0:
+            return False
+        wanted = click_through_exstyle(style, enabled)
+        ctypes.set_last_error(0)
+        set_long(ctypes.c_void_p(hwnd), GWL_EXSTYLE, wanted)
+        if ctypes.get_last_error() != 0:
+            return False
+        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        if not set_window_pos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, flags):
+            return False
+        return True
+    except Exception:  # pragma: no cover - native API differences
+        log.debug("设置点击穿透扩展样式失败", exc_info=True)
+        return False
+
 
 # 拖动/缩放/切换模式时，距屏幕可用区域边缘不超过该像素数就吸附贴边。
 EDGE_SNAP_PX = 8
@@ -65,6 +128,8 @@ class OverlayWindow(QWidget):
         super().__init__(parent)
         self._settings = settings
         self._locked = settings.locked
+        self._click_through = False
+        self._qt_click_through = False
         self._force_close = False
         # 全透明模式在外层没有阴影边距，必须在恢复/裁剪初始位置之前就按
         # 全透明尺寸初始化，否则角落窗口会先按卡片尺寸被夹紧，再缩小后留下空隙。
@@ -114,10 +179,12 @@ class OverlayWindow(QWidget):
 
     # ---- 窗口标志与位置 ---------------------------------------------------
     @staticmethod
-    def _window_flags(on_top: bool) -> Qt.WindowType:
+    def _window_flags(on_top: bool, click_through: bool = False) -> Qt.WindowType:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
         if on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
+        if click_through:
+            flags |= Qt.WindowType.WindowTransparentForInput
         return flags
 
     def _visible_amount(self, target: QRect) -> tuple[QRect | None, int]:
@@ -230,12 +297,19 @@ class OverlayWindow(QWidget):
         was_visible = self.isVisible()
         pos = self.pos()
         size = self.size()
-        self.setWindowFlags(self._window_flags(enabled))
+        self.setWindowFlags(
+            self._window_flags(
+                enabled,
+                self._click_through if self._qt_click_through else False,
+            )
+        )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.move(pos)
         self.resize(size)
         if was_visible:
             self.show()
+        if self._click_through and not self._qt_click_through:
+            _set_hwnd_click_through(int(self.winId()), True)
         self.position_changed.emit(self.x(), self.y())
 
     def set_locked(self, locked: bool) -> None:
@@ -245,6 +319,36 @@ class OverlayWindow(QWidget):
         if self._locked and self._resizing:
             self._resizing = False
         self.grip.setVisible(not self._locked)
+
+    def set_click_through(self, enabled: bool) -> None:
+        """让鼠标事件穿过悬浮窗；优先用 Win32 扩展样式，避免重建窗口。"""
+
+        enabled = bool(enabled)
+        if enabled == self._click_through:
+            return
+        self._click_through = enabled
+        if _set_hwnd_click_through(int(self.winId()), enabled):
+            self._qt_click_through = False
+            self.update()
+            return
+        self._apply_qt_click_through(enabled)
+
+    def _apply_qt_click_through(self, enabled: bool) -> None:
+        self._qt_click_through = bool(enabled)
+        was_visible = self.isVisible()
+        pos = self.pos()
+        size = self.size()
+        self.setWindowFlags(self._window_flags(self._settings.always_on_top, enabled))
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.move(pos)
+        self.resize(size)
+        if was_visible:
+            self.show()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._click_through and not self._qt_click_through:
+            _set_hwnd_click_through(int(self.winId()), True)
 
     def set_ghost_mode(self, ghost: bool) -> None:
         """全透明“仅数字＋折线”模式：去掉底色、阴影、标题与页脚，仅保留内容。"""

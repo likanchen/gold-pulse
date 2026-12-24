@@ -424,6 +424,11 @@ class GoldPulseController(QObject):
         self.act_lock.triggered.connect(self._on_lock_triggered)
         self.menu.addAction(self.act_lock)
 
+        self.act_click_through = QAction("点击穿透", self.menu)
+        self.act_click_through.setCheckable(True)
+        self.act_click_through.triggered.connect(self._on_click_through_triggered)
+        self.menu.addAction(self.act_click_through)
+
         self.act_reset_scale = QAction("恢复默认大小", self.menu)
         self.act_reset_scale.triggered.connect(self._on_reset_scale)
         self.menu.addAction(self.act_reset_scale)
@@ -668,6 +673,17 @@ class GoldPulseController(QObject):
                 self.settings.autostart = is_autostart_enabled()
             self.act_top.setChecked(self.settings.always_on_top)
             self.act_lock.setChecked(self.settings.locked)
+            click_through = bool(
+                self.settings.click_through and self.window._click_through
+            )
+            self.act_click_through.setChecked(click_through)
+            self.act_click_through.setEnabled(self.tray is not None)
+            if self.tray is None:
+                self.act_click_through.setText("点击穿透（需要系统托盘）")
+            elif click_through:
+                self.act_click_through.setText("点击穿透（请从托盘关闭）")
+            else:
+                self.act_click_through.setText("点击穿透")
             self.act_autostart.setChecked(self.settings.autostart)
             self.act_offhours.setChecked(self.settings.offhours_reference)
             for seconds, action in self.interval_actions.items():
@@ -772,6 +788,24 @@ class GoldPulseController(QObject):
         self.settings.locked = bool(checked)
         self.window.set_locked(bool(checked))
         self._save_settings()
+
+    def _on_click_through_triggered(self, checked: bool) -> None:
+        enabled = bool(checked)
+        if enabled and self.tray is None:
+            self.settings.click_through = False
+            self.window.set_click_through(False)
+            self._sync_menu_checks()
+            self._notify(
+                "无法开启点击穿透",
+                "系统托盘不可用；开启后将没有入口再次关闭点击穿透。",
+            )
+            return
+        self.settings.click_through = enabled
+        self.window.set_click_through(enabled)
+        self._save_settings()
+        self._sync_menu_checks()
+        self._update_tray_tooltip()
+        log.info("点击穿透: %s", "开启" if enabled else "关闭")
 
     def _on_reset_scale(self) -> None:
         self.window.set_ui_scale(1.0)
@@ -1448,13 +1482,16 @@ class GoldPulseController(QObject):
             self._notify("无法打开日志目录", str(exc))
 
     def _on_settings_center_triggered(self) -> None:
-        dialog = SettingsDialog(self.window, self.settings)
+        dialog = SettingsDialog(
+            self.window, self.settings, tray_available=self.tray is not None
+        )
         if int(dialog.exec()) != 1:
             return
         values = dialog.values()
         old_top = bool(self.settings.always_on_top)
         old_autostart = bool(self.settings.autostart)
         old_offhours = bool(self.settings.offhours_reference)
+        old_click_through = bool(self.settings.click_through)
         self.settings.display_mode = str(values["display_mode"])
         self.settings.background_alpha = float(values["background_alpha"])
         self.settings.minimal_alpha = float(values["minimal_alpha"])
@@ -1472,6 +1509,9 @@ class GoldPulseController(QObject):
             self._on_offhours_toggled(bool(values["offhours_reference"]))
         else:
             self.feed.set_reference_enabled(bool(values["offhours_reference"]))
+        click_through = bool(values.get("click_through", old_click_through))
+        if click_through != old_click_through:
+            self._on_click_through_triggered(click_through)
         self._save_settings()
         self._sync_menu_checks()
         log.info(
@@ -1778,7 +1818,7 @@ class GoldPulseController(QObject):
             f"；完整背景={self.settings.background_alpha:.2f}；精简背景={self.settings.minimal_alpha:.2f}"
             f"；精简布局={self.window._ghost}；尺寸={self.window.width()}x{self.window.height()}"
             f"；缩放={self.window._ui_scale:.2f}；位置=({self.window.x()},{self.window.y()})",
-            f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}",
+            f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}；点击穿透={self.window._click_through}（设置={self.settings.click_through}，托盘可用={self.tray is not None}）",
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；错误={status['error'] or '无'}",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
@@ -2522,6 +2562,8 @@ class GoldPulseController(QObject):
             text += " · 日历需更新"
         elif calendar_status().get("error"):
             text += " · 日历有误"
+        if self.settings.click_through:
+            text += " · 点击穿透"
         self.tray.setToolTip(text[:127])
 
     # ------------------------------------------------------------------
@@ -2544,6 +2586,11 @@ class GoldPulseController(QObject):
         self._save_settings()
 
     def _apply_initial_state(self) -> None:
+        if self.settings.click_through and self.tray is None:
+            self.settings.click_through = False
+            self._save_settings()
+            log.warning("系统托盘不可用，已禁用点击穿透设置，避免无法关闭")
+        self.window.set_click_through(bool(self.settings.click_through))
         self._apply_display_mode()
         self.window.card.set_refresh_seconds(self.settings.refresh_seconds)
 

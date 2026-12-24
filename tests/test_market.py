@@ -490,6 +490,7 @@ class SettingsTests(unittest.TestCase):
                 "y": 10,
                 "always_on_top": "yes",
                 "locked": True,
+                "click_through": True,
                 "background_alpha": 0.77,
                 "refresh_seconds": 17,
                 "autostart": 1,
@@ -499,6 +500,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(s.y)
         self.assertTrue(s.always_on_top)
         self.assertTrue(s.locked)
+        self.assertTrue(s.click_through)
         self.assertAlmostEqual(s.background_alpha, 0.77)
         self.assertIn(s.refresh_seconds, (10, 15, 30, 60))
         self.assertFalse(s.autostart)

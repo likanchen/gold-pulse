@@ -298,9 +298,16 @@ class UpdateDialog(QDialog):
 class SettingsDialog(QDialog):
     """集中设置显示模式、两套透明度、刷新、自启、代理与自动更新。"""
 
-    def __init__(self, parent=None, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        parent=None,
+        settings: Settings | None = None,
+        *,
+        tray_available: bool = True,
+    ) -> None:
         super().__init__(parent)
         settings = settings or Settings()
+        self._tray_available = bool(tray_available)
         self.setWindowTitle("设置中心")
         self.setModal(True)
         self.setMinimumWidth(460)
@@ -365,6 +372,21 @@ class SettingsDialog(QDialog):
         self.top_check.setChecked(bool(settings.always_on_top))
         form.addRow("窗口", self.top_check)
 
+        self.click_through_check = QCheckBox("点击穿透（鼠标操作下层窗口）")
+        self.click_through_check.setChecked(
+            bool(settings.click_through) and self._tray_available
+        )
+        self.click_through_check.setEnabled(self._tray_available)
+        if self._tray_available:
+            self.click_through_check.setToolTip(
+                "开启后悬浮窗不再接收鼠标点击；请在系统托盘菜单中关闭。"
+            )
+        else:
+            self.click_through_check.setToolTip(
+                "系统托盘不可用；为避免开启后无法关闭，此开关已禁用。"
+            )
+        form.addRow("鼠标", self.click_through_check)
+
         self.autostart_check = QCheckBox("开机自启")
         self.autostart_check.setChecked(bool(settings.autostart))
         form.addRow("启动", self.autostart_check)
@@ -405,6 +427,7 @@ class SettingsDialog(QDialog):
             "minimal_alpha": round(self.minimal_slider.value() / 100.0, 3),
             "refresh_seconds": int(self.interval_combo.currentData() or 10),
             "always_on_top": self.top_check.isChecked(),
+            "click_through": self.click_through_check.isChecked(),
             "autostart": self.autostart_check.isChecked(),
             "offhours_reference": self.offhours_check.isChecked(),
             "auto_check_updates": self.auto_update_check.isChecked(),

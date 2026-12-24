@@ -37,6 +37,7 @@ class Settings:
     y: int | None = None
     always_on_top: bool = True
     locked: bool = False
+    click_through: bool = False
     display_mode: str = DISPLAY_MODE_FULL
     background_alpha: float = 0.82
     minimal_alpha: float = 0.0
@@ -115,6 +116,7 @@ class Settings:
         for key in (
             "always_on_top",
             "locked",
+            "click_through",
             "autostart",
             "offhours_reference",
             "long_holiday_recent",
