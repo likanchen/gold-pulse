@@ -1,2 +1,2 @@
 # Runtime dependency (pinned)
-PySide6==6.5.1.1
+PySide6==6.12.1
