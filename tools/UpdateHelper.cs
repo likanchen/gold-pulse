@@ -235,7 +235,14 @@ static class UpdateHelper
             }
             Log("started new pid " + newProcess.Id.ToString(CultureInfo.InvariantCulture));
             bool ready = false;
-            DateTime readyDeadline = DateTime.UtcNow.AddSeconds(12);
+            int readyTimeoutMs = 12000;
+            string timeoutText = Environment.GetEnvironmentVariable("GOLDPULSE_READY_TIMEOUT_MS");
+            int parsedTimeout;
+            if (!string.IsNullOrEmpty(timeoutText) && int.TryParse(timeoutText, out parsedTimeout))
+            {
+                readyTimeoutMs = Math.Max(200, Math.Min(60000, parsedTimeout));
+            }
+            DateTime readyDeadline = DateTime.UtcNow.AddMilliseconds(readyTimeoutMs);
             while (DateTime.UtcNow < readyDeadline)
             {
                 Thread.Sleep(250);
@@ -259,18 +266,20 @@ static class UpdateHelper
             if (ready)
             {
                 Log("new version ready");
+                bool oldRemoved = true;
+                if (Directory.Exists(_oldDir))
+                {
+                    oldRemoved = RemoveWithRetry(_oldDir, 20);
+                }
+                WriteResult("ok", "update installed");
+                Log("update ok; oldRemoved=" + (oldRemoved ? "True" : "False"));
             }
             else
             {
-                Log("warning: ready marker not seen; new process alive");
+                Log("warning: ready marker not seen; new process alive; backup retained: " + _oldDir);
+                WriteResult("ok", "update installed; backup retained because ready marker was not observed");
+                Log("update ok; oldRemoved=False");
             }
-            bool oldRemoved = true;
-            if (Directory.Exists(_oldDir))
-            {
-                oldRemoved = RemoveWithRetry(_oldDir, 20);
-            }
-            WriteResult("ok", "update installed");
-            Log("update ok; oldRemoved=" + (oldRemoved ? "True" : "False"));
             return 0;
         }
         catch (Exception ex)

@@ -23,6 +23,23 @@ def _mask_proxy(proxy_url: str) -> str:
         return "手动代理"
 
 
+def strip_proxy_credentials(proxy_url: str) -> str:
+    """Return scheme://host[:port] without userinfo, for safe exports/diffs."""
+
+    value = (proxy_url or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname or ""
+        port = f":{parsed.port}" if parsed.port else ""
+        if not host:
+            return ""
+        return f"{parsed.scheme}://{host}{port}" if parsed.scheme else f"{host}{port}"
+    except ValueError:
+        return ""
+
+
 def probe_proxy(proxy_url: str = "", timeout: float = 6.0) -> tuple[bool, str]:
     value = (proxy_url or "").strip()
     label = _mask_proxy(value)

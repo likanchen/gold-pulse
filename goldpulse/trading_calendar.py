@@ -169,11 +169,15 @@ def _bundled_path() -> Path:
     return candidates[0]
 
 
-def normalized_calendar_sha256(text: str) -> str:
-    """日历文本的稳定 SHA-256（换行统一为 LF，避免 Windows 检出差异）。"""
+def normalized_calendar_bytes(text: str) -> bytes:
+    """日历文本的规范化 UTF-8 字节（换行统一为 LF，避免 Windows 检出差异）。"""
 
     normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return normalized.encode("utf-8")
+
+
+def normalized_calendar_sha256(text: str) -> str:
+    return hashlib.sha256(normalized_calendar_bytes(text)).hexdigest()
 
 
 def bundled_calendar_sha256() -> str:

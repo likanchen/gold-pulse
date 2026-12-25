@@ -229,6 +229,15 @@ def verify_release_signature_file(
     )
 
 
+def verify_data_signature(data: bytes, signature: bytes) -> bool:
+    """Verify a PKCS#1 v1.5/SHA-256 signature over arbitrary bytes with the embedded key."""
+
+    if not isinstance(signature, (bytes, bytearray)) or not signature:
+        return False
+    digest = hashlib.sha256(bytes(data)).digest()
+    return _verify_digest_signature(digest, bytes(signature))
+
+
 def find_sha256_for_asset(text: str, asset_name: str) -> str:
     """从 SHA256SUMS 文本中查找指定文件名对应的 SHA-256。"""
 

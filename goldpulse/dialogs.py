@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import threading
+
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,8 +26,14 @@ from PySide6.QtWidgets import (
 )
 
 from .reference import REFERENCE_PRODUCTS, ReferenceProduct
+from .history_chart import HistoryTrendChart
+from .netcheck import probe_proxy
 from .settings import ALLOWED_INTERVALS, Settings
 from .updater import UpdateInfo
+
+
+class ProxyProbeBridge(QObject):
+    finished = Signal(bool, str)
 
 
 def _make_price_spin(
@@ -404,7 +412,15 @@ class SettingsDialog(QDialog):
 
         self.proxy_edit = QLineEdit(settings.proxy_url)
         self.proxy_edit.setPlaceholderText("http://127.0.0.1:7890（留空使用系统/环境代理）")
-        form.addRow("HTTP/HTTPS 代理", self.proxy_edit)
+        self.proxy_test_btn = QPushButton("测试代理")
+        self.proxy_test_btn.setToolTip("测试当前输入框中的代理地址（不要求先保存）")
+        self.proxy_test_btn.clicked.connect(self._on_proxy_test_clicked)
+        proxy_row = QWidget()
+        proxy_layout = QHBoxLayout(proxy_row)
+        proxy_layout.setContentsMargins(0, 0, 0, 0)
+        proxy_layout.addWidget(self.proxy_edit, 1)
+        proxy_layout.addWidget(self.proxy_test_btn)
+        form.addRow("HTTP/HTTPS 代理", proxy_row)
         layout.addLayout(form)
 
         note = QLabel(
@@ -414,6 +430,12 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setStyleSheet("color: #98A39E;")
         layout.addWidget(note)
+        self.proxy_test_result: tuple[bool, str] | None = None
+        self.proxy_result_label = QLabel("")
+        self.proxy_result_label.setWordWrap(True)
+        layout.addWidget(self.proxy_result_label)
+        self._proxy_bridge = ProxyProbeBridge(self)
+        self._proxy_bridge.finished.connect(self._on_proxy_probe_finished)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -437,6 +459,36 @@ class SettingsDialog(QDialog):
             "proxy_url": self.proxy_edit.text().strip(),
         }
 
+    def _on_proxy_test_clicked(self) -> None:
+        self.proxy_test_btn.setEnabled(False)
+        self.proxy_test_result = None
+        self.proxy_result_label.setText("正在测试代理连接…")
+        self.proxy_result_label.setStyleSheet("color: #A7B1AC;")
+        proxy_url = self.proxy_edit.text().strip()
+        threading.Thread(
+            target=self._probe_proxy_worker,
+            args=(proxy_url,),
+            daemon=True,
+        ).start()
+
+    def _probe_proxy_worker(self, proxy_url: str) -> None:
+        try:
+            ok, message = probe_proxy(proxy_url)
+        except Exception as exc:  # noqa: BLE001
+            ok, message = False, f"代理测试异常：{exc}"
+        try:
+            self._proxy_bridge.finished.emit(bool(ok), str(message))
+        except RuntimeError:
+            pass
+
+    def _on_proxy_probe_finished(self, ok: bool, message: str) -> None:
+        self.proxy_test_result = (bool(ok), str(message))
+        self.proxy_test_btn.setEnabled(True)
+        self.proxy_result_label.setText(message)
+        self.proxy_result_label.setStyleSheet(
+            "color: #45D5A1;" if ok else "color: #F08A65;"
+        )
+
 
 class HistoryDialog(QDialog):
     """展示多日行情摘要与到价提醒历史，可导出 CSV。"""
@@ -454,7 +506,7 @@ class HistoryDialog(QDialog):
         rows = list(rows or [])
         self.setWindowTitle("历史与导出")
         self.setModal(True)
-        self.resize(680, 460)
+        self.resize(740, 560)
         layout = QVBoxLayout(self)
         header = QLabel(
             "<b>多日行情摘要与到价提醒记录</b><br>"
@@ -464,6 +516,8 @@ class HistoryDialog(QDialog):
         layout.addWidget(header)
 
         tabs = QTabWidget(self)
+        self.trend_chart = HistoryTrendChart(rows, self)
+        tabs.addTab(self.trend_chart, "多日走势")
         self.price_table = QTableWidget(0, 7)
         self.price_table.setHorizontalHeaderLabels(
             ["日期", "开盘", "最高", "最低", "收盘", "样本", "较前日"]

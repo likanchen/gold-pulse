@@ -722,6 +722,67 @@ class InstallerHelperTests(KeyPatchedTestCase):
                         timeout=15,
                     )
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows helper exe")
+    def test_update_helper_keeps_backup_when_ready_marker_times_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = self._compile_helper(root)
+            csc = self._csc()
+            dummy_src = root / "dummy.cs"
+            dummy_src.write_text(
+                "using System; using System.Threading;\n"
+                "class Dummy { static void Main() { Thread.Sleep(8000); } }\n",
+                encoding="utf-8",
+            )
+            dummy = root / "UpdateDummy.exe"
+            proc = subprocess.run(
+                [str(csc), "/nologo", "/target:winexe", f"/out:{dummy}", str(dummy_src)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            install = root / "install" / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            updates = root / "home" / "updates"
+            stage_root = updates / "stage-v2.0.0"
+            (stage_root / "GoldPulse").mkdir(parents=True)
+            shutil.copy2(dummy, stage_root / "GoldPulse" / "UpdateDummy.exe")
+            env = os.environ.copy()
+            env["GOLDPULSE_READY_TIMEOUT_MS"] = "600"
+            pid = None
+            try:
+                proc = subprocess.run(
+                    [str(helper), "0", str(install), str(stage_root), "UpdateDummy.exe"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(
+                    (updates / "update_result.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(result["status"], "ok")
+                self.assertIn("backup retained", result["message"])
+                self.assertTrue((install / "UpdateDummy.exe").is_file())
+                backups = list(install.parent.glob("GoldPulse.old-*"))
+                self.assertEqual(len(backups), 1)
+                log = (updates / "apply_update.log").read_text(encoding="utf-8")
+                self.assertIn("backup retained", log)
+                self.assertIn("oldRemoved=False", log)
+                match = re.search(r"started new pid (\d+)", log)
+                if match:
+                    pid = int(match.group(1))
+            finally:
+                if pid:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/F"],
+                        capture_output=True,
+                        timeout=15,
+                    )
+
     def test_can_self_update_requires_frozen_layout_and_writable_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             install = Path(tmp) / "GoldPulse"

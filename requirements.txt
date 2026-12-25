@@ -1,2 +1,3 @@
-# Runtime dependency (pinned)
-PySide6==6.5.1.1
+# Runtime dependencies (pinned; only Qt Core/Gui/Widgets/Network/Svg essentials are used)
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1

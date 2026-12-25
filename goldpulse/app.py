@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import html
+import base64
 import os
 import shutil
 import sys
@@ -45,9 +46,15 @@ from PySide6.QtWidgets import (
 from . import APP_DISPLAY_NAME, __version__
 from .icons import make_app_icon
 from .history_ui import HistoryActionsMixin
+from .hotkeys import (
+    HOTKEY_CLICK_THROUGH_ID,
+    HOTKEY_TOGGLE_WINDOW_ID,
+    GlobalHotkeyManager,
+)
 from .notify import show_windows_toast
 from .settings_actions import SettingsActionsMixin
 from .dialogs import AlertDialog, ReferenceParamsDialog, SettingsDialog
+from .diagnostics import export_diagnostics_bundle
 from .market import (
     BEIJING_TZ,
     DAY_BAND_END,
@@ -89,11 +96,10 @@ from .settings import (
     set_autostart,
 )
 from .trading_calendar import (
-    bundled_calendar_sha256,
     calendar_covers,
     calendar_status,
     is_trading_holiday,
-    normalized_calendar_sha256,
+    normalized_calendar_bytes,
     parse_calendar_text,
     reload_calendar,
 )
@@ -104,6 +110,7 @@ from .updater import (
     UpdateInfo,
     consume_update_notice,
     mark_update_ready,
+    verify_data_signature,
 )
 from . import theme
 from .window import OverlayWindow
@@ -321,6 +328,8 @@ class GoldPulseController(
         self._startup_update_notice = None
         self._snooze_resume_pending = False
         self._proxy_testing = False
+        self._hotkey_manager: GlobalHotkeyManager | None = None
+        self._hotkeys_registered: dict[int, str] = {}
         self._init_price_history()
         self._load_reference_state()
 
@@ -329,6 +338,7 @@ class GoldPulseController(
         self._setup_tray()
         self._apply_initial_state()
         self._setup_shortcuts()
+        self._setup_global_hotkeys()
 
         self.window.card.refresh_btn.clicked.connect(self.refresh_now)
         self.window.card.menu_btn.clicked.connect(self._show_menu_from_button)
@@ -404,6 +414,7 @@ class GoldPulseController(
         self.menu.addAction(self.act_refresh)
 
         self.act_hide = QAction("隐藏到托盘", self.menu)
+        self.act_hide.setToolTip("全局快捷键 Ctrl+Alt+H 显示/隐藏")
         self.act_hide.triggered.connect(self.hide_window)
         self.menu.addAction(self.act_hide)
 
@@ -438,6 +449,9 @@ class GoldPulseController(
         self.menu.addAction(self.act_lock)
 
         self.act_click_through = QAction("点击穿透", self.menu)
+        self.act_click_through.setToolTip(
+            "全局快捷键 Ctrl+Alt+X；开启后也可从系统托盘菜单关闭"
+        )
         self.act_click_through.setCheckable(True)
         self.act_click_through.triggered.connect(self._on_click_through_triggered)
         self.menu.addAction(self.act_click_through)
@@ -648,6 +662,12 @@ class GoldPulseController(
         self.act_copy_diagnostics.triggered.connect(self._on_copy_diagnostics)
         self.menu.addAction(self.act_copy_diagnostics)
 
+        self.act_export_diagnostics = QAction("导出脱敏诊断包…", self.menu)
+        self.act_export_diagnostics.triggered.connect(
+            self._on_export_diagnostics_triggered
+        )
+        self.menu.addAction(self.act_export_diagnostics)
+
         self.act_open_log_dir = QAction("打开配置/日志目录", self.menu)
         self.act_open_log_dir.triggered.connect(self._open_log_dir)
         self.menu.addAction(self.act_open_log_dir)
@@ -682,6 +702,26 @@ class GoldPulseController(
         shortcut_quit.setContext(Qt.ShortcutContext.WindowShortcut)
         shortcut_quit.activated.connect(self.quit)
         self._shortcuts = [shortcut_refresh, shortcut_refresh_ctrl, shortcut_quit]
+
+    def _setup_global_hotkeys(self) -> None:
+        if sys.platform != "win32" or self.app.platformName() == "offscreen":
+            return
+        manager = GlobalHotkeyManager(self.app)
+        self._hotkey_manager = manager
+        self._hotkeys_registered = manager.start(
+            {
+                HOTKEY_CLICK_THROUGH_ID: self._on_global_hotkey_click_through,
+                HOTKEY_TOGGLE_WINDOW_ID: self._on_global_hotkey_toggle_window,
+            }
+        )
+        if self._hotkeys_registered:
+            log.info("全局热键状态: %s", manager.status_text())
+
+    def _on_global_hotkey_click_through(self) -> None:
+        self._on_click_through_triggered(not bool(self.settings.click_through))
+
+    def _on_global_hotkey_toggle_window(self) -> None:
+        self._toggle_window()
 
     def _sync_menu_checks(self) -> None:
         # 注意：不能逐个 block QAction 的信号，否则 QActionGroup 收不到成员
@@ -827,7 +867,7 @@ class GoldPulseController(
             return
         if enabled and not self.settings.click_through_confirmed:
             answer = QMessageBox.question(
-                self.window,
+                self.window if self.window.isVisible() else None,
                 "开启点击穿透",
                 "开启后鼠标点击会直接落到悬浮窗下层，无法再点击悬浮窗本身。\n"
                 "请通过系统托盘右键菜单关闭点击穿透。\n\n确认开启？",
@@ -1404,12 +1444,10 @@ class GoldPulseController(
     def _on_fetch_calendar_triggered(self) -> None:
         try:
             text = self._fetch_remote_calendar_text()
+            signature_text = self._fetch_remote_calendar_signature_text()
+            if not self._verify_remote_calendar_signature(text, signature_text):
+                raise ValueError("远端日历 RSA 签名验证失败，已拒绝替换")
             parse_calendar_text(text)
-            if normalized_calendar_sha256(text) != bundled_calendar_sha256():
-                raise ValueError(
-                    "远端日历与本版本内置日历的固定 SHA-256 不一致，已拒绝替换；"
-                    "请先更新 GoldPulse 版本"
-                )
             user_path = self.store.home / "holidays.json"
             _atomic_write_text(user_path, text)
             status = reload_calendar(user_path=user_path)
@@ -1430,7 +1468,8 @@ class GoldPulseController(
         )
         self._show_info(
             "休市日历已更新",
-            f"当前日历覆盖 {status['earliest']} 至 {status['latest']}（{status['source']}）。",
+            f"当前日历覆盖 {status['earliest']} 至 {status['latest']}（{status['source']}），"
+            "已通过 RSA 发布签名校验。",
         )
 
     def _fetch_remote_calendar_text(self, timeout: float = 8.0) -> str:
@@ -1450,6 +1489,34 @@ class GoldPulseController(
         if len(raw) > 1_000_000:
             raise ValueError("日历文件超过 1 MB 限制")
         return raw.decode("utf-8")
+
+    def _fetch_remote_calendar_signature_text(self, timeout: float = 8.0) -> str:
+        url = REMOTE_CALENDAR_URL + ".sig"
+        if not url.startswith(
+            "https://raw.githubusercontent.com/likanchen/gold-pulse/"
+        ):
+            raise ValueError("日历签名地址不是受信任的仓库地址")
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": f"GoldPulse/{__version__}",
+                "Accept": "text/plain, */*",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("日历签名文件超过 8 KB 限制")
+        return raw.decode("ascii")
+
+    def _verify_remote_calendar_signature(self, text: str, signature_text: str) -> bool:
+        try:
+            signature = base64.b64decode(
+                signature_text.strip().encode("ascii"), validate=True
+            )
+        except (ValueError, UnicodeError):
+            return False
+        return verify_data_signature(normalized_calendar_bytes(text), signature)
 
     def _set_alert_snooze_until(self, until: float) -> None:
         self.settings.alert_snooze_until = max(0.0, float(until))
@@ -1562,6 +1629,30 @@ class GoldPulseController(
                 "金脉", "诊断信息已复制到剪贴板", QSystemTrayIcon.MessageIcon.Information, 4000
             )
 
+    def _on_export_diagnostics_triggered(self) -> None:
+        default = self.store.home / (
+            f"GoldPulse-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        )
+        filename, _selected = QFileDialog.getSaveFileName(
+            self.window,
+            "导出脱敏诊断包",
+            str(default),
+            "ZIP 文件 (*.zip)",
+        )
+        if not filename:
+            return
+        try:
+            target = export_diagnostics_bundle(
+                Path(filename),
+                self._format_diagnostics(),
+                self.store.log_path,
+                self.store.home,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._notify("导出诊断包失败", str(exc))
+            return
+        self._show_info("导出诊断包", f"已导出脱敏诊断包到 {target}。")
+
     def _diagnostics_html(self) -> str:
         escaped = html.escape(self._format_diagnostics()).replace("\n", "<br>")
         return (
@@ -1583,6 +1674,7 @@ class GoldPulseController(
             f"；精简布局={self.window._ghost}；尺寸={self.window.width()}x{self.window.height()}"
             f"；缩放={self.window._ui_scale:.2f}；位置=({self.window.x()},{self.window.y()})",
             f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}；点击穿透={self.window._click_through}（设置={self.settings.click_through}，托盘可用={self.tray is not None}）",
+            f"全局热键：{self._hotkey_manager.status_text() if self._hotkey_manager is not None else '未注册（离屏测试/非 Windows 平台）'}",
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；错误={status['error'] or '无'}",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
@@ -1716,6 +1808,9 @@ class GoldPulseController(
             self._close_progress_dialog()
             if hasattr(self, "_tick_timer"):
                 self._tick_timer.stop()
+            if self._hotkey_manager is not None:
+                self._hotkey_manager.stop()
+                self._hotkey_manager = None
             self.feed.stop()
             self._save_position()
             self._save_settings()
@@ -2434,11 +2529,33 @@ def _install_excepthook() -> None:
     sys.excepthook = hook
 
 
+def reset_settings_file(store: SettingsStore) -> Path | None:
+    """Reset settings.json to defaults, keeping a raw backup for recovery."""
+
+    backup: Path | None = None
+    try:
+        store.home.mkdir(parents=True, exist_ok=True)
+        if store.settings_path.is_file():
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            backup = store.home / f"settings-reset-backup-{stamp}.json"
+            shutil.copy2(store.settings_path, backup)
+    except OSError:
+        log.warning("备份待重置设置失败", exc_info=True)
+        backup = None
+    store.save(Settings())
+    return backup
+
+
 def run(argv: list[str] | None = None) -> int:
     args = list(sys.argv if argv is None else argv)
     debug = "--debug" in args
     self_test = "--self-test" in args
-    args = [arg for arg in args if arg not in ("--debug", "--self-test")]
+    reset_settings = "--reset-settings" in args
+    args = [
+        arg
+        for arg in args
+        if arg not in ("--debug", "--self-test", "--reset-settings")
+    ]
     if self_test:
         # 打包自检模式：不显示窗口、不联网、不写用户配置。
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -2453,6 +2570,12 @@ def run(argv: list[str] | None = None) -> int:
     else:
         store = SettingsStore()
     configure_logging(store, debug=debug)
+    if reset_settings:
+        backup = reset_settings_file(store)
+        log.info(
+            "已按 --reset-settings 恢复默认设置%s",
+            f"，原设置备份: {backup}" if backup is not None else "",
+        )
     _install_excepthook()
 
     app = QApplication(args)

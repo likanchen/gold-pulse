@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from goldpulse import MAX_UI_SCALE, MIN_UI_SCALE, __version__  # noqa: E402
 from goldpulse import theme  # noqa: E402
-from goldpulse.app import GoldPulseController  # noqa: E402
+from goldpulse.app import GoldPulseController, reset_settings_file  # noqa: E402
 from goldpulse.market import (  # noqa: E402
     BEIJING_TZ,
     KLINE_SOURCE,
@@ -1255,6 +1256,20 @@ class UiTests(unittest.TestCase):
         except Exception:
             pass
 
+    def test_export_diagnostics_bundle_handler(self):
+        ctrl = self.controller
+        target = Path(self._tmp.name) / "diagnostics.zip"
+        with patch(
+            "goldpulse.app.QFileDialog.getSaveFileName",
+            return_value=(str(target), ""),
+        ), patch.object(ctrl, "_show_info") as show_info:
+            ctrl._on_export_diagnostics_triggered()
+        self.assertTrue(target.is_file())
+        show_info.assert_called_once()
+        with zipfile.ZipFile(target) as archive:
+            self.assertIn("diagnostics.txt", archive.namelist())
+            self.assertIn("README.txt", archive.namelist())
+
     def test_closed_refresh_pacing_and_alert_speedup(self):
         ctrl = self.controller
         ctrl.settings.refresh_seconds = 10
@@ -1698,6 +1713,20 @@ class UiTests(unittest.TestCase):
         self.assertFalse(without_tray.click_through_check.isChecked())
         self.assertFalse(without_tray.values()["click_through"])
 
+        dialog.proxy_edit.setText("http://127.0.0.1:7890")
+        with patch(
+            "goldpulse.dialogs.probe_proxy",
+            return_value=(True, "测试成功"),
+        ):
+            dialog._on_proxy_test_clicked()
+            deadline = time.time() + 2.0
+            while dialog.proxy_test_result is None and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertEqual(dialog.proxy_test_result, (True, "测试成功"))
+        self.assertEqual(dialog.values()["proxy_url"], "http://127.0.0.1:7890")
+        self.assertTrue(dialog.proxy_test_btn.isEnabled())
+
     def test_alert_snooze_blocks_trigger_until_cleared(self):
         ctrl = self.controller
         with patch("goldpulse.app.classify_market_state", return_value="trading"):
@@ -1727,21 +1756,40 @@ class UiTests(unittest.TestCase):
         ctrl = self.controller
         bundled = (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
         with patch.object(ctrl, "_fetch_remote_calendar_text", return_value=bundled), \
+                patch.object(ctrl, "_fetch_remote_calendar_signature_text", return_value="sig"), \
+                patch.object(ctrl, "_verify_remote_calendar_signature", return_value=True), \
                 patch.object(ctrl, "_show_info") as show_info:
             ctrl._on_fetch_calendar_triggered()
         self.assertTrue((self.store.home / "holidays.json").is_file())
         show_info.assert_called_once()
         self.assertIn("休市日历已更新", show_info.call_args.args[0])
+        self.assertIn("RSA 发布签名", show_info.call_args.args[1])
 
-    def test_calendar_fetch_rejects_content_not_matching_pinned_hash(self):
+    def test_calendar_fetch_rejects_invalid_signature(self):
         ctrl = self.controller
         bundled = (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
         with patch.object(ctrl, "_fetch_remote_calendar_text", return_value=bundled + "\n"), \
+                patch.object(ctrl, "_fetch_remote_calendar_signature_text", return_value="x"), \
+                patch.object(ctrl, "_verify_remote_calendar_signature", return_value=False), \
                 patch.object(ctrl, "_notify") as notify:
             ctrl._on_fetch_calendar_triggered()
         notify.assert_called_once()
-        self.assertIn("SHA-256", notify.call_args.args[1])
+        self.assertIn("签名", notify.call_args.args[1])
         self.assertFalse((self.store.home / "holidays.json").exists())
+
+    def test_bundled_calendar_signature_is_valid(self):
+        import base64
+
+        from goldpulse.trading_calendar import normalized_calendar_bytes
+        from goldpulse.updater import verify_data_signature
+
+        cert_text = (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
+        signature = base64.b64decode(
+            (ROOT / "goldpulse" / "holidays.json.sig").read_text(encoding="ascii").strip()
+        )
+        self.assertTrue(
+            verify_data_signature(normalized_calendar_bytes(cert_text), signature)
+        )
 
     def test_settings_export_import_and_reset(self):
         ctrl = self.controller
@@ -1751,12 +1799,15 @@ class UiTests(unittest.TestCase):
         try:
             ctrl.settings.background_alpha = 0.77
             ctrl.settings.refresh_seconds = 30
-            ctrl.settings.proxy_url = "http://127.0.0.1:7890"
+            ctrl.settings.proxy_url = "http://user:secret@127.0.0.1:7890"
             ok, message = ctrl._export_settings_to(path)
             self.assertTrue(ok, message)
+            self.assertIn("代理凭据未导出", message)
+            self.assertNotIn("secret", path.read_text(encoding="utf-8"))
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(data["settings"]["background_alpha"], 0.77)
             self.assertEqual(data["settings"]["refresh_seconds"], 30)
+            self.assertEqual(data["settings"]["proxy_url"], "http://127.0.0.1:7890")
 
             data["settings"].update(
                 {
@@ -1815,6 +1866,62 @@ class UiTests(unittest.TestCase):
             ctrl._run_proxy_probe("http://127.0.0.1:7890")
             self.app.processEvents()
             notify.assert_called_once_with("代理连接测试失败", "连接失败")
+
+    def test_import_settings_preview_requires_confirmation_and_backs_up(self):
+        ctrl = self.controller
+        path = Path(self._tmp.name) / "incoming-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "settings": {
+                        "display_mode": "minimal",
+                        "minimal_alpha": 0.4,
+                        "refresh_seconds": 15,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch(
+            "goldpulse.settings_actions.QFileDialog.getOpenFileName",
+            return_value=(str(path), ""),
+        ), patch(
+            "goldpulse.settings_actions.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.No,
+        ) as question:
+            ctrl._on_import_settings_triggered()
+        question.assert_called_once()
+        self.assertIn("显示模式", question.call_args.args[2])
+        self.assertEqual(ctrl.settings.display_mode, "full")
+        self.assertFalse(list(self.store.home.glob("settings-backup-*.json")))
+
+        with patch(
+            "goldpulse.settings_actions.QFileDialog.getOpenFileName",
+            return_value=(str(path), ""),
+        ), patch(
+            "goldpulse.settings_actions.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ), patch.object(ctrl, "_show_info") as info:
+            ctrl._on_import_settings_triggered()
+        self.assertEqual(ctrl.settings.display_mode, "minimal")
+        self.assertEqual(ctrl.settings.refresh_seconds, 15)
+        backups = list(self.store.home.glob("settings-backup-*.json"))
+        self.assertEqual(len(backups), 1)
+        self.assertTrue(info.called)
+        self.assertIn("备份", info.call_args.args[1])
+
+    def test_reset_settings_file_backs_up_and_restores_defaults(self):
+        self.store.save(Settings(display_mode="minimal", background_alpha=0.7, refresh_seconds=30))
+        backup = reset_settings_file(self.store)
+        self.assertIsNotNone(backup)
+        self.assertTrue(backup.is_file())
+        old = json.loads(backup.read_text(encoding="utf-8"))
+        self.assertEqual(old["display_mode"], "minimal")
+        self.assertEqual(old["refresh_seconds"], 30)
+        loaded = self.store.load()
+        self.assertEqual(loaded.display_mode, "full")
+        self.assertEqual(loaded.refresh_seconds, 10)
+        self.assertAlmostEqual(loaded.background_alpha, 0.82)
 
     def test_daily_history_records_restores_and_exports(self):
         ctrl = self.controller
@@ -1887,6 +1994,8 @@ class UiTests(unittest.TestCase):
         )
         self.assertEqual(dialog.price_table.rowCount(), 1)
         self.assertEqual(dialog.price_table.item(0, 0).text(), "2026-12-23")
+        self.assertEqual(dialog.trend_chart.point_count, 1)
+        self.assertFalse(dialog.trend_chart.grab().isNull())
         self.assertTrue(dialog.export_prices_btn.isEnabled())
         self.assertTrue(dialog.export_alerts_btn.isEnabled())
         dialog.export_prices_btn.click()
@@ -2200,6 +2309,22 @@ class UiTests(unittest.TestCase):
             self.assertTrue(self.store.load().click_through_confirmed)
             ctrl.act_click_through.trigger()
         self.assertFalse(ctrl.settings.click_through)
+
+    def test_global_hotkey_callbacks_toggle_click_through_and_window(self):
+        ctrl = self.controller
+        ctrl.tray = MagicMock()
+        ctrl.settings.click_through_confirmed = True
+        ctrl._sync_menu_checks()
+        with patch("goldpulse.window._set_hwnd_click_through", return_value=True):
+            ctrl._on_global_hotkey_click_through()
+            self.assertTrue(ctrl.settings.click_through)
+            ctrl._on_global_hotkey_click_through()
+            self.assertFalse(ctrl.settings.click_through)
+        self.assertTrue(ctrl.window.isVisible())
+        ctrl._on_global_hotkey_toggle_window()
+        self.assertFalse(ctrl.window.isVisible())
+        ctrl._on_global_hotkey_toggle_window()
+        self.assertTrue(ctrl.window.isVisible())
 
     def test_notification_falls_back_to_toast_without_tray_or_visible_window(self):
         ctrl = self.controller
