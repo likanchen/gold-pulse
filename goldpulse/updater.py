@@ -950,9 +950,6 @@ def install_downloaded_update(
         return False, "当前为源码运行模式，不能自动替换程序；请手动解压更新包。"
     if not can_self_update(install_dir):
         return False, "安装目录不可写或不是完整便携版，请手动下载并解压更新包。"
-    helper_source = update_helper_path(install_dir)
-    if helper_source is None:
-        return False, "当前安装缺少更新辅助程序 update_helper.exe，请手动下载并解压更新包。"
     try:
         verify_update_zip(
             zip_path, expected_sha256=update.sha256, signature=update.signature
@@ -968,6 +965,15 @@ def install_downloaded_update(
         return False, str(exc)
     if not (stage / "GoldPulse.exe").is_file():
         return False, "更新包内容不完整：缺少 GoldPulse.exe"
+    # Prefer the helper shipped inside the verified new package: it is guaranteed
+    # to know the target version's install/migration rules, while an older current
+    # install may only carry a legacy helper.
+    staged_helper = stage / UPDATE_HELPER_NAME
+    helper_source = (
+        staged_helper if staged_helper.is_file() else update_helper_path(install_dir)
+    )
+    if helper_source is None:
+        return False, "更新包和当前安装都缺少更新辅助程序 update_helper.exe，请手动下载并解压更新包。"
     helper_path = updates_dir / UPDATE_HELPER_NAME
     try:
         shutil.copy2(helper_source, helper_path)

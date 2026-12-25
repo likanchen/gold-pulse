@@ -56,7 +56,11 @@ TEST_RSA_D = (
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
-def make_zip_bytes(with_exe: bool = True, traversal: bool = False) -> bytes:
+def make_zip_bytes(
+    with_exe: bool = True,
+    traversal: bool = False,
+    helper: bytes | None = None,
+) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         def add(name: str, data: bytes) -> None:
@@ -67,6 +71,8 @@ def make_zip_bytes(with_exe: bool = True, traversal: bool = False) -> bytes:
 
         if with_exe:
             add("GoldPulse/GoldPulse.exe", b"new-exe")
+        if helper is not None:
+            add("GoldPulse/update_helper.exe", helper)
         add("GoldPulse/_internal/python311.dll", b"runtime")
         add("GoldPulse/README.md", "新版说明".encode("utf-8"))
         if traversal:
@@ -601,6 +607,32 @@ class InstallerHelperTests(KeyPatchedTestCase):
         self.assertTrue(helper.is_file())
         return helper
 
+    def _compile_dummy(self, root: Path, name: str = "UpdateDummy.exe") -> Path:
+        csc = self._csc()
+        if csc is None:
+            self.skipTest("csc.exe from .NET Framework is not available")
+        dummy_src = root / (name + ".cs")
+        dummy_src.write_text(
+            "using System; using System.IO; using System.Threading;\n"
+            "class Dummy {\n"
+            "  static void Main() {\n"
+            "    string p = Environment.GetEnvironmentVariable(\"GOLDPULSE_TEST_READY\");\n"
+            "    if (!String.IsNullOrEmpty(p)) File.WriteAllText(p, \"ready\");\n"
+            "    Thread.Sleep(9000);\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        dummy = root / name
+        proc = subprocess.run(
+            [str(csc), "/nologo", "/target:winexe", f"/out:{dummy}", str(dummy_src)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return dummy
+
     def test_launch_update_helper_uses_direct_exe_and_helper_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
             helper = Path(tmp) / "updates" / "update_helper.exe"
@@ -783,6 +815,120 @@ class InstallerHelperTests(KeyPatchedTestCase):
                         timeout=15,
                     )
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows helper exe")
+    def test_update_helper_exe_copy_fallback_preserves_nested_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = self._compile_helper(root)
+            dummy = self._compile_dummy(root)
+            install = root / "install" / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            updates = root / "home" / "updates"
+            stage_root = updates / "stage-v2.0.0"
+            (stage_root / "GoldPulse" / "_internal").mkdir(parents=True)
+            shutil.copy2(dummy, stage_root / "GoldPulse" / "UpdateDummy.exe")
+            (stage_root / "GoldPulse" / "_internal" / "nested.txt").write_text(
+                "nested-payload", encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env["GOLDPULSE_HELPER_FORCE_COPY_FALLBACK"] = "1"
+            env["GOLDPULSE_TEST_READY"] = str(updates / "update_ready.json")
+            pid = None
+            try:
+                proc = subprocess.run(
+                    [str(helper), "0", str(install), str(stage_root), "UpdateDummy.exe"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    env=env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(
+                    (updates / "update_result.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(result["status"], "ok")
+                self.assertTrue((install / "UpdateDummy.exe").is_file())
+                self.assertEqual(
+                    (install / "_internal" / "nested.txt").read_text(encoding="utf-8"),
+                    "nested-payload",
+                )
+                self.assertFalse((install / "GoldPulse.exe").exists())
+                log = (updates / "apply_update.log").read_text(encoding="utf-8")
+                self.assertIn("forced copy fallback", log)
+                self.assertIn("update ok", log)
+                match = re.search(r"started new pid (\d+)", log)
+                if match:
+                    pid = int(match.group(1))
+            finally:
+                if pid:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/F"],
+                        capture_output=True,
+                        timeout=15,
+                    )
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows helper exe")
+    def test_update_helper_exe_handles_real_cross_volume_install(self):
+        with tempfile.TemporaryDirectory() as stage_tmp, tempfile.TemporaryDirectory(
+            dir=ROOT
+        ) as install_tmp:
+            stage_root_dir = Path(stage_tmp)
+            install_root = Path(install_tmp)
+            if (
+                stage_root_dir.resolve().anchor.lower()
+                == install_root.resolve().anchor.lower()
+            ):
+                self.skipTest("需要两个不同盘符来测试跨卷更新")
+            helper = self._compile_helper(stage_root_dir)
+            dummy = self._compile_dummy(stage_root_dir)
+            install = install_root / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            updates = stage_root_dir / "home" / "updates"
+            stage_root = updates / "stage-v2.0.0"
+            (stage_root / "GoldPulse" / "_internal").mkdir(parents=True)
+            shutil.copy2(dummy, stage_root / "GoldPulse" / "UpdateDummy.exe")
+            (stage_root / "GoldPulse" / "_internal" / "nested.txt").write_text(
+                "cross-volume", encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env["GOLDPULSE_TEST_READY"] = str(updates / "update_ready.json")
+            env.pop("GOLDPULSE_HELPER_FORCE_COPY_FALLBACK", None)
+            pid = None
+            try:
+                proc = subprocess.run(
+                    [str(helper), "0", str(install), str(stage_root), "UpdateDummy.exe"],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    env=env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                result = json.loads(
+                    (updates / "update_result.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(result["status"], "ok", result)
+                self.assertTrue((install / "UpdateDummy.exe").is_file())
+                self.assertEqual(
+                    (install / "_internal" / "nested.txt").read_text(encoding="utf-8"),
+                    "cross-volume",
+                )
+                self.assertFalse(list(install.parent.glob("GoldPulse.old-*")))
+                log = (updates / "apply_update.log").read_text(encoding="utf-8")
+                self.assertIn("copying staged files", log)
+                self.assertIn("update ok", log)
+                match = re.search(r"started new pid (\d+)", log)
+                if match:
+                    pid = int(match.group(1))
+            finally:
+                if pid:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/F"],
+                        capture_output=True,
+                        timeout=15,
+                    )
+
     def test_can_self_update_requires_frozen_layout_and_writable_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             install = Path(tmp) / "GoldPulse"
@@ -851,6 +997,42 @@ class InstallerHelperTests(KeyPatchedTestCase):
                 ok, message = updater.install_downloaded_update(zip_path, update, home)
             self.assertFalse(ok)
             self.assertIn("辅助程序", message)
+
+    def test_install_downloaded_update_prefers_helper_from_staged_package(self):
+        data = make_zip_bytes(helper=b"new-package-helper")
+        sha = hashlib.sha256(data).hexdigest()
+        update = make_update(
+            sha=sha, size=len(data), signature=sign_for_test(data)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install = root / "install" / "GoldPulse"
+            (install / "_internal").mkdir(parents=True)
+            (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            zip_path = root / ASSET
+            zip_path.write_bytes(data)
+            home = root / "home"
+            # 当前安装缺少 helper 也可以完成：只要更新包内有经验签校验的新 helper。
+            with patch("goldpulse.updater.is_frozen_app", return_value=True), patch(
+                "goldpulse.updater.current_install_dir", return_value=install
+            ):
+                ok, helper_copy = updater.install_downloaded_update(
+                    zip_path, update, home, launch=False
+                )
+            self.assertTrue(ok, helper_copy)
+            helper_path = home / "updates" / "update_helper.exe"
+            self.assertEqual(Path(helper_copy), helper_path)
+            self.assertEqual(helper_path.read_bytes(), b"new-package-helper")
+            # 当前安装里的旧 helper 不会被优先使用。
+            (install / "update_helper.exe").write_bytes(b"old-package-helper")
+            with patch("goldpulse.updater.is_frozen_app", return_value=True), patch(
+                "goldpulse.updater.current_install_dir", return_value=install
+            ):
+                ok, helper_copy = updater.install_downloaded_update(
+                    zip_path, update, home, launch=False
+                )
+            self.assertTrue(ok, helper_copy)
+            self.assertEqual(helper_path.read_bytes(), b"new-package-helper")
 
 
 if __name__ == "__main__":

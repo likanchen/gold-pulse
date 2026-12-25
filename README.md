@@ -32,7 +32,7 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **到价提醒**：右键菜单 →“到价提醒 → 设置到价提醒…”，可同时设置**上限、下限和百分比变动**；支持重复提醒（回落重新布防 / 百分比以触发价为新基准）、静音通知、暂停检查、**暂停提醒 1 小时 / 至明早 9:00 / 恢复提醒**、触发历史。触发时托盘通知，点击通知显示悬浮窗；未重复时触发一次自动清除；重启后保持。
 - **设置中心与设置管理**：右键菜单 →“设置中心…”集中调整显示模式、完整/精简背景不透明度（连续滑块）、刷新间隔、置顶、开机自启、休市参考、启动自动检查更新与 HTTP/HTTPS 代理（代理输入框旁可直接测试未保存地址）。代理只影响本程序请求行情、日历与更新的 urllib 会话。“设置管理”支持导出/导入设置 JSON、恢复默认设置（保留窗口位置）和测试当前代理连接；“导出设置”会**移除代理 URL 中的用户名/密码**，导入前显示**变更预览**并自动把当前设置备份为 `settings-backup-*.json`；恢复默认同样先备份。
 - **数据说明与诊断**：菜单“数据说明…”显示当前数据源状态、上次成功时间、日历覆盖年份、参考参数来源、OTA 状态与全局热键状态；支持一键“复制诊断信息”、导出**脱敏诊断包**（ZIP 内含诊断、脱敏运行日志和说明，隐藏用户目录/配置目录与代理凭据），菜单有“打开配置/日志目录”。
-- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；由随包独立 **`update_helper.exe`**（C#/.NET Framework，不再使用 PowerShell 脚本）等待旧进程退出、替换便携文件夹并启动新版本。新版本写入启动成功标记后删除旧目录；若 12 秒内未观察到 ready 标记但新进程仍存活，辅助程序会**保留 `GoldPulse.old-*` 备份**而不是立即删除，并在结果中记录警告，后续启动清理任务再处理旧备份。新版本提前退出则自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
+- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；程序优先使用更新包内的 **`update_helper.exe`**（C#/.NET Framework，不再使用 PowerShell 脚本）等待旧进程退出、替换便携文件夹并启动新版本。**支持安装目录与 `%APPDATA%` 不在同一盘符**：辅助程序先尝试目录移动，跨卷失败时自动改为递归复制并校验可执行文件后再启动。新版本写入启动成功标记后删除旧目录；若 12 秒内未观察到 ready 标记但新进程仍存活，辅助程序会**保留 `GoldPulse.old-*` 备份**而不是立即删除，并在结果中记录警告，后续启动清理任务再处理旧备份。新版本提前退出则自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
 - **系统托盘**：托盘图标显示实时报价提示；左键显示/隐藏，双击显示，中键立即刷新；托盘菜单与悬浮窗右键菜单相同。
 - **其他**：开机自启开关、位置/设置记忆、上次行情缓存、断线自动重试、F5 / Ctrl+R 立即刷新、Ctrl+Q 退出。
 
@@ -42,8 +42,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.12.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.12.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.12.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.12.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -180,7 +180,7 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 py -3 -m unittest discover -s tests -v
 ```
 
-共 178 个测试，覆盖：
+共 181 个测试，覆盖：
 
 - 交易时段边界、节假日兜底与状态判断、holidays.json 校验/覆盖/过期；
 - AU9999 快照/分时解析、价格单位换算、交易日滚动、高低价补全；
@@ -208,7 +208,7 @@ py -3 -m unittest discover -s tests -v
 - 贴边吸附/缩放与模式切换保持贴边、多屏几何坐标辅助函数；精简模式贴右下角的窗口重启后保持贴边；
 - 休市/周末 30/60 秒节流、到价提醒 10 秒保底、隐藏时有提醒继续检测；
 - 诊断信息字段与剪贴板复制、菜单分组、参考参数对话框与提醒对话框；
-- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、**RSA-3072 发布签名验证（含测试密钥/篡改/缺失签名）**、ETag 304 缓存、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、独立 C# `update_helper.exe`（真实编译、启动新版本、ready 标记检测、成功安装/不完整包失败回滚、ready 超时保留备份、结果和日志）、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调、失败退避/跳过版本/一次性更新通知与清理、诊断字段；
+- OTA 更新：GitHub Release 解析、资产选择与 SHA-256（asset digest / SHA256SUMS.txt）、**RSA-3072 发布签名验证（含测试密钥/篡改/缺失签名）**、ETag 304 缓存、拒绝非 HTTPS/缺校验、下载进度与取消/哈希不匹配拒绝、ZIP 路径穿越与结构校验、独立 C# `update_helper.exe`（真实编译、启动新版本、ready 标记检测、成功安装/不完整包失败回滚、ready 超时保留备份、强制复制回退、真实跨盘符安装、结果和日志）、优先使用更新包内的新 helper、源码模式拒绝自动替换、更新菜单、检查/下载/安装回调、失败退避/跳过版本/一次性更新通知与清理、诊断字段；
 - 设置中心：显示模式/连续透明度滑块/刷新/置顶/自启/休市参考/自动更新/代理写入与生效、代理环境变量清理；只读/还原行为；
 - 到价提醒暂停 1 小时/至明早 9:00/恢复、暂停期间不触发并保留历史；从 GitHub 更新休市日历并校验落盘；
 - 多日 OHLC 历史持久化/90 天裁剪/涨跌计算/CSV 导出、提醒记录 CSV 导出、多日走势图与历史对话框；设置 JSON 导出（代理凭据脱敏）/导入预览与自动备份/恢复默认（保留位置）、未保存代理测试、设置中心界面；`--reset-settings` 备份恢复；脱敏诊断包导出；Windows 全局热键注册/事件过滤与回调；日历 RSA 签名（含随包日历签名有效性、拒绝无效签名）；
@@ -226,10 +226,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.12.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.12.0.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.12.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.12.1.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.12.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-portable-v1.12.1.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
 - `dist\GoldPulse-Setup-v1.12.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。若因错误设置导致窗口不可见或点击穿透无法恢复，可在命令行运行 `GoldPulse.exe --reset-settings`：程序会先备份当前 `settings.json` 再恢复默认并正常启动。普通使用不需要这些参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试、打包，并构建安装器后执行静默安装/自检/卸载；打 `v*` tag 时 `release.yml` 自动构建、签名、验证安装器与**真实打包版 OTA 端到端更新**并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。所有 Actions 均锁定到 commit SHA；另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖。
@@ -304,6 +304,12 @@ gold-pulse/
 ```
 
 ## 更新记录
+
+### v1.12.1
+
+- **修复跨盘符更新失败**：当安装目录（如 `D:\GoldPulse`）与 `%APPDATA%\GoldPulse\updates`（`C:`）不在同一卷时，`update_helper.exe` 不再只依赖 `Directory.Move`；目录移动失败会自动递归复制全部文件并校验 `GoldPulse.exe` 已就位，同时保留原有回滚与“ready 超时保留旧备份”逻辑。新增强制复制回退测试和真实跨卷（C:→D:）辅助程序测试。
+- **更新优先使用更新包内的辅助程序**：主程序验签并解压新包后，优先复制新包自带的 `update_helper.exe` 启动替换；当前安装缺少 helper 时也能借新包完成更新，避免旧版本 helper 的缺陷一直拖累后续升级。
+- **升级提示**：已经安装在非系统盘（如 `D:\GoldPulse`）且当前版本为 v1.11.0 或 v1.12.0 的用户，旧版本自带的 helper 仍会在第一次 OTA 时跨卷失败，需要**手动下载 v1.12.1 安装器或便携包覆盖安装一次**（保留设置）；完成这次手动更新后，后续 OTA 即可自动跨卷更新。测试总数 181。
 
 ### v1.12.0
 

@@ -30,8 +30,7 @@ def main(argv: list[str]) -> int:
         print("zip or signature missing")
         return 1
     root = Path(tempfile.mkdtemp(prefix=".ota-e2e-", dir=ROOT))
-    home = root / "home"
-    home.mkdir()
+    home = Path(tempfile.mkdtemp(prefix="goldpulse-ota-home-"))
     old_dir = root / "old"
     install = old_dir / "GoldPulse"
     pids: list[int] = []
@@ -111,6 +110,8 @@ def main(argv: list[str]) -> int:
             == hashlib.sha256(app_bytes).digest(),
             "old_backup_removed": not list(old_dir.glob("GoldPulse.old-*")),
         }
+        if home.resolve().anchor.lower() != install.resolve().anchor.lower():
+            checks["cross_volume_copy"] = "copying staged files" in text
         # Wait briefly for the success notice scheduled at startup.
         notice_deadline = time.time() + 3.0
         while time.time() < notice_deadline:
@@ -133,6 +134,7 @@ def main(argv: list[str]) -> int:
                 pass
         time.sleep(0.4)
         shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
 
 
 if __name__ == "__main__":

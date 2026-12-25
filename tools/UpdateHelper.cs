@@ -106,6 +106,81 @@ static class UpdateHelper
         }
     }
 
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (string file in Directory.GetFiles(source))
+        {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        }
+        foreach (string directory in Directory.GetDirectories(source))
+        {
+            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+        }
+    }
+
+    private static void InstallStagedDirectory(string source, string destination, int attempts)
+    {
+        bool forceCopy = Environment.GetEnvironmentVariable("GOLDPULSE_HELPER_FORCE_COPY_FALLBACK") == "1";
+        Exception last = null;
+        for (int i = 0; i < attempts; i++)
+        {
+            try
+            {
+                if (Directory.Exists(destination))
+                {
+                    if (!RemoveWithRetry(destination, 5))
+                    {
+                        throw new IOException("cannot clear destination directory: " + destination);
+                    }
+                }
+                if (!forceCopy)
+                {
+                    try
+                    {
+                        Directory.Move(source, destination);
+                        return;
+                    }
+                    catch (IOException)
+                    {
+                        if (!Directory.Exists(source))
+                        {
+                            throw;
+                        }
+                        Log("directory move failed (possibly across volumes); copying staged files");
+                    }
+                }
+                else
+                {
+                    Log("forced copy fallback for staged files");
+                }
+                CopyDirectory(source, destination);
+                try
+                {
+                    Directory.Delete(source, true);
+                }
+                catch
+                {
+                    Log("warning: staged source cleanup failed: " + source);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                if (i < attempts - 1)
+                {
+                    Thread.Sleep(250);
+                }
+            }
+        }
+        if (last != null)
+        {
+            throw last;
+        }
+        throw new IOException("failed to install staged directory");
+    }
+
     private static bool RemoveWithRetry(string target, int attempts)
     {
         for (int i = 0; i < attempts; i++)
@@ -209,7 +284,11 @@ static class UpdateHelper
             }
             try
             {
-                MoveWithRetry(stageApp, _installDir, 40);
+                InstallStagedDirectory(stageApp, _installDir, 40);
+                if (!File.Exists(Path.Combine(_installDir, exeName)))
+                {
+                    throw new Exception("staged app did not produce executable");
+                }
             }
             catch
             {
