@@ -44,8 +44,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.13.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.13.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.13.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.13.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -237,10 +237,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.13.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.13.0.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.13.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.13.1.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.13.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-portable-v1.13.1.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
 - `dist\GoldPulse-Setup-v1.12.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。若因错误设置导致窗口不可见或点击穿透无法恢复，可在命令行运行 `GoldPulse.exe --reset-settings`：程序会先备份当前 `settings.json` 再恢复默认并正常启动。普通使用不需要这些参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试、打包，并构建安装器后执行静默安装/自检/卸载；打 `v*` tag 时 `release.yml` 自动构建、签名、验证安装器与**真实打包版 OTA 端到端更新**并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。所有 Actions 均锁定到 commit SHA；另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖。
@@ -322,9 +322,9 @@ gold-pulse/
 
 ## 更新记录
 
-### 未发布（开发中）
+### v1.13.1
 
-- **市场开闭市融入主卡片**：移除 v1.13.0 的独立悬浮面板，改为嵌入主卡片的紧凑状态条（走势图下方、页脚上方），不再创建第二个窗口。条内显示各已选市场的开/休/未覆盖状态并标注“仅覆盖已接入市场”，悬停可查看本地时间、当前时段、节假日和北京时间下一次变化；精简模式以更紧凑的状态条保留该功能，关闭开关后卡片恢复原高度。版本号暂保持 1.13.0，待下次发版。
+- **市场开闭市融入主卡片**：移除 v1.13.0 的独立悬浮面板，改为嵌入主卡片的紧凑状态条（走势图下方、页脚上方），不再创建第二个窗口。条内显示各已选市场的开/休/未覆盖状态并标注“仅覆盖已接入市场”，悬停可查看本地时间、当前时段、节假日和北京时间下一次变化；精简模式以更紧凑的状态条保留该功能，关闭开关后卡片恢复原高度。测试总数 215。
 
 ### v1.13.0
 
