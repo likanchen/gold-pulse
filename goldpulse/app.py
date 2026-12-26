@@ -2707,7 +2707,15 @@ def _self_test_snapshot() -> Snapshot:
 def _run_self_test(app: QApplication, store: SettingsStore) -> int:
     """对打包产物做无窗口冒烟自检（--self-test）。"""
 
-    from .widgets import CARD_H, CARD_W, GHOST_H, GHOST_W, WINDOW_H, WINDOW_W
+    from .widgets import (
+        CARD_H,
+        CARD_W,
+        GHOST_H,
+        GHOST_STRIP_EXTRA,
+        GHOST_W,
+        WINDOW_H,
+        WINDOW_W,
+    )
     from .reference import ReferenceEstimate, UnifiedChartData
     from .trading_calendar import calendar_status
     from .global_markets import market_status, validate_market_calendars
@@ -2793,7 +2801,10 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert card._alpha == 0.0, "精简模式默认背景应为全透明"
         assert (controller.window.width(), controller.window.height()) == (GHOST_W, GHOST_H), "精简模式尺寸不符"
         assert card.header_widget.isHidden() and card.footer_widget.isHidden(), "标题/页脚未隐藏"
-        assert card.chart.geometry().bottom() == GHOST_H - 4, "精简折线布局不符"
+        assert card.market_strip.isVisible(), "精简模式缺少市场状态条"
+        assert card.chart.geometry().bottom() == (
+            GHOST_H - 4 - GHOST_STRIP_EXTRA
+        ), "精简折线布局不符"
         assert card.price_display._price == snap.price, "切换精简模式后价格丢失"
         assert not controller.window.grab().isNull(), "精简透明模式渲染失败"
 

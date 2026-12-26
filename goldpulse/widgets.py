@@ -58,7 +58,9 @@ CARD_H = 346
 MARKET_STRIP_EXTRA = 26
 CARD_H_NO_MARKET = CARD_H - MARKET_STRIP_EXTRA
 GHOST_W = 300
-GHOST_H = 126
+GHOST_H = 144
+GHOST_STRIP_EXTRA = 18
+GHOST_H_NO_MARKET = GHOST_H - GHOST_STRIP_EXTRA
 SHADOW_MARGIN = 14
 WINDOW_W = CARD_W + SHADOW_MARGIN * 2
 WINDOW_H = CARD_H + SHADOW_MARGIN * 2
@@ -1635,15 +1637,22 @@ class Card(QWidget):
         if self._ghost:
             self.header_widget.hide()
             self.footer_widget.hide()
-            self.market_strip.hide()
             root.setContentsMargins(_px(6, s), _px(3, s), _px(6, s), _px(3, s))
             root.addWidget(self.price_display)
             root.addSpacing(_px(2, s))
             root.addWidget(self.range_panel)
             root.addWidget(self.chart)
+            if self._market_strip_enabled:
+                self.market_strip.set_compact(True)
+                self.market_strip.show()
+                root.addSpacing(_px(2, s))
+                root.addWidget(self.market_strip)
+            else:
+                self.market_strip.hide()
         else:
             self.header_widget.show()
             self.footer_widget.show()
+            self.market_strip.set_compact(False)
             root.setContentsMargins(_px(18, s), _px(13, s), _px(18, s), _px(11, s))
             root.addWidget(self.header_widget)
             root.addSpacing(_px(6, s))
@@ -1676,6 +1685,9 @@ class Card(QWidget):
     def _full_height(self) -> int:
         return CARD_H if self._market_strip_enabled else CARD_H_NO_MARKET
 
+    def _ghost_height(self) -> int:
+        return GHOST_H if self._market_strip_enabled else GHOST_H_NO_MARKET
+
     def set_alpha(self, value: float) -> None:
         self._alpha = float(value)
         self.update()
@@ -1702,7 +1714,7 @@ class Card(QWidget):
         self._title_col.setSpacing(-_px(1, scale))
         self.setFixedSize(
             _px(GHOST_W if self._ghost else CARD_W, scale),
-            _px(GHOST_H if self._ghost else self._full_height(), scale),
+            _px(self._ghost_height() if self._ghost else self._full_height(), scale),
         )
         self._rebuild_layout()
         self.update()
@@ -1717,7 +1729,7 @@ class Card(QWidget):
         self.chart.set_ghost(ghost)
         self.setFixedSize(
             _px(GHOST_W if ghost else CARD_W, self._scale),
-            _px(GHOST_H if ghost else self._full_height(), self._scale),
+            _px(self._ghost_height() if ghost else self._full_height(), self._scale),
         )
         self._rebuild_layout()
         self.update()
@@ -1729,7 +1741,7 @@ class Card(QWidget):
         self._market_strip_enabled = enabled
         self.setFixedSize(
             _px(GHOST_W if self._ghost else CARD_W, self._scale),
-            _px(GHOST_H if self._ghost else self._full_height(), self._scale),
+            _px(self._ghost_height() if self._ghost else self._full_height(), self._scale),
         )
         self._rebuild_layout()
         self.update()

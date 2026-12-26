@@ -53,6 +53,7 @@ from goldpulse.widgets import (  # noqa: E402
     CARD_H,
     CARD_W,
     GHOST_H,
+    GHOST_STRIP_EXTRA,
     GHOST_W,
     MARKET_STRIP_EXTRA,
     WINDOW_H,
@@ -1860,11 +1861,16 @@ class UiTests(unittest.TestCase):
         self.assertFalse(strip.isWindow())
         self.assertTrue(strip.isVisible())
         ctrl.window.set_ghost_mode(True)
-        self.assertFalse(strip.isVisible())
+        self.assertTrue(strip.isVisible())
+        self.assertTrue(strip._compact)
         self.assertEqual(card.height(), GHOST_H)
         self.assertEqual(ctrl.window.size().height(), GHOST_H)
+        self.assertTrue(
+            card.chart.geometry().bottom() < strip.geometry().top()
+        )
         ctrl.window.set_ghost_mode(False)
         self.assertTrue(strip.isVisible())
+        self.assertFalse(strip._compact)
         self.assertEqual(card.height(), CARD_H)
         self.assertEqual(ctrl.window.height(), WINDOW_H)
 
@@ -2422,9 +2428,13 @@ class UiTests(unittest.TestCase):
         self.assertEqual(card.price_display.height(), 42)
         self.assertEqual(card.range_panel.height(), 18)
         self.assertEqual(card.chart.height(), 58)
-        self.assertEqual((window.width(), window.height()), (300, 126))
-        # QRect.bottom() 是闭区间，底部留白 3px 时最后一行为 GHOST_H - 4。
-        self.assertEqual(card.chart.geometry().bottom(), GHOST_H - 4)
+        self.assertEqual((window.width(), window.height()), (GHOST_W, GHOST_H))
+        # 精简模式也显示紧凑状态条；折线底边留在状态条上方。
+        self.assertTrue(card.market_strip.isVisible())
+        self.assertEqual(
+            card.chart.geometry().bottom(),
+            GHOST_H - 4 - GHOST_STRIP_EXTRA,
+        )
         # 切到精简模式后，已有的行情与交易状态不能丢。
         self.assertEqual(card.price_display._price, 779.0)
         self.assertEqual(len(card.chart._points), 5)
@@ -2746,7 +2756,7 @@ class UiTests(unittest.TestCase):
         ctrl.display_actions["minimal"].trigger()
         self.app.processEvents()
         self.assertEqual(window.card.width(), round(300 * expected))
-        self.assertEqual(window.card.height(), round(126 * expected))
+        self.assertEqual(window.card.height(), round(GHOST_H * expected))
         self.assertEqual((window.width(), window.height()), (window.card.width(), window.card.height()))
         self.assertEqual(window.card.chart.height(), round(58 * expected))
         self.assertEqual(window.card.price_display.height(), round(42 * expected))
