@@ -44,8 +44,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.12.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.12.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.13.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.13.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -237,10 +237,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.12.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.12.1.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.13.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.13.0.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.12.1.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-portable-v1.13.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
 - `dist\GoldPulse-Setup-v1.12.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。若因错误设置导致窗口不可见或点击穿透无法恢复，可在命令行运行 `GoldPulse.exe --reset-settings`：程序会先备份当前 `settings.json` 再恢复默认并正常启动。普通使用不需要这些参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试、打包，并构建安装器后执行静默安装/自检/卸载；打 `v*` tag 时 `release.yml` 自动构建、签名、验证安装器与**真实打包版 OTA 端到端更新**并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。所有 Actions 均锁定到 commit SHA；另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖。
@@ -322,7 +322,7 @@ gold-pulse/
 
 ## 更新记录
 
-### 未发布（开发中）
+### v1.13.0
 
 - **休市日历自动更新**：启动约 4 秒后检查远端签名日历，并每 24 小时定时检查；使用 `ETag` 条件请求，远端日历与 `holidays.json.sig` 均通过校验且更新日期/覆盖截止日期比当前更新时才自动写入并应用。失败按 30 分钟起指数退避（最长 6 小时），后台静默记录日志。
 - **自动更新开关**：右键菜单 → 参考设置新增“启动时自动更新休市与市场日历”，默认开启；设置项 `auto_update_calendar` 以及上金所/全球市场日历各自的检查缓存、错误和退避字段进入 `settings.json`。
@@ -331,7 +331,7 @@ gold-pulse/
 - **全球市场日历数据层**：新增独立的 `goldpulse/market_calendars/`（SGE、COMEX、OSE、MCX 各自文件）和查询模块 `global_markets.py`；包含时区/夏令时、交易会话、跨午夜、节假日、部分时段休市与早收盘。
 - **全球市场日历自动更新**：每个市场 JSON 生成独立 `.sig`；新增 `market_calendar_update.py`，启动/每 24 小时在后台拉取变化、验签、校验 schema 后写入 `%APPDATA%\GoldPulse\market_calendars\`；仍只接受 RSA 签名且 `updated_at` 更晚的版本，失败按退避重试。数据仍需维护者每年/临时公告人工更新并签名，不是完全免维护。
 - **全球市场开闭市面板**：新增“设置中心”开关（默认开启）和 SGE/COMEX/OSE/MCX 多选；新增 `market_status_ui.py` 紧凑浮层，显示开市/休市/未覆盖与北京时间下次变化，并明确标注仅覆盖已接入市场及数据范围。因按确认的“范围 1”实现，LBMA、DGCX、香港等未接入市场不会显示。
-- 说明：本次为开发中改动，版本号保持 v1.12.1，暂不创建新 Release。
+- 测试总数 215；本版本包含休市/全球市场日历自动更新与全球市场开闭市面板。
 
 ### v1.12.1
 
