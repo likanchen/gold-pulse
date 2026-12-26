@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import html
-import base64
 import os
 import shutil
 import sys
@@ -12,7 +11,6 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.request
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -46,6 +44,19 @@ from PySide6.QtWidgets import (
 from . import APP_DISPLAY_NAME, __version__
 from .icons import make_app_icon
 from .history_ui import HistoryActionsMixin
+from .calendar_update import (
+    CalendarBridge,
+    CalendarUpdateMixin,
+    calendar_order,
+    fetch_remote_calendar,
+    fetch_remote_calendar_signature,
+    verify_remote_calendar_signature,
+)
+from .global_markets import configure_market_override_dir
+from .market_calendar_update import (
+    MarketCalendarBridge,
+    MarketCalendarUpdateMixin,
+)
 from .hotkeys import (
     HOTKEY_CLICK_THROUGH_ID,
     HOTKEY_TOGGLE_WINDOW_ID,
@@ -99,7 +110,6 @@ from .trading_calendar import (
     calendar_covers,
     calendar_status,
     is_trading_holiday,
-    normalized_calendar_bytes,
     parse_calendar_text,
     reload_calendar,
 )
@@ -110,7 +120,6 @@ from .updater import (
     UpdateInfo,
     consume_update_notice,
     mark_update_ready,
-    verify_data_signature,
 )
 from . import theme
 from .window import OverlayWindow
@@ -155,9 +164,6 @@ LONG_HOLIDAY_GAP_HOURS = 72
 RECENT_ESTIMATE_HOURS = 6
 HISTORY_CACHE_TTL_SECONDS = 12 * 3600
 MAX_ALERT_HISTORY = 200
-REMOTE_CALENDAR_URL = (
-    "https://raw.githubusercontent.com/likanchen/gold-pulse/main/goldpulse/holidays.json"
-)
 
 ABOUT_HTML = """
 <div style="min-width: 360px; color: #EDE7D9;">
@@ -170,7 +176,8 @@ ABOUT_HTML = """
 备用源失败后冷却 5 分钟。所有行情源都失败时才显示“连接中断”，并按指数退避重试，最长 60 秒一次。
 休市/周末自动把轮询放慢到 30/60 秒，恢复交易、手动刷新或启用中的到价提醒会立即恢复较快的刷新。</p>
 <p><b>交易日口径</b>　前一自然日 20:00 夜盘开盘至当日 15:30 日盘收盘（周末、法定节假日休市）。
-内置上金所 2026–2027 年节假日休市日历（holidays.json，含节前无夜市日）；可在“参考设置”中导入新日历，
+内置上金所 2026–2027 年节假日休市日历（holidays.json，含节前无夜市日）；默认启动后及每日自动检查远端签名日历，
+也可在“参考设置”中手动导入或更新新日历，
 日历过期或无效会明确提示并出现在诊断信息中；超出日历且未更新时按行情 5 分钟未更新兜底。
 “交易日最高 / 最低”取该交易时段内快照与分时数据的价格极值。</p>
 <p><b>价格走势</b>　当日 20:00 → 次日 02:30、09:00 → 15:30 的分钟价格折线，
@@ -232,7 +239,12 @@ class UpdateBridge(QObject):
 
 
 class GoldPulseController(
-    UpdateActionsMixin, HistoryActionsMixin, SettingsActionsMixin, QObject
+    UpdateActionsMixin,
+    CalendarUpdateMixin,
+    MarketCalendarUpdateMixin,
+    HistoryActionsMixin,
+    SettingsActionsMixin,
+    QObject,
 ):
     proxy_probe_finished = Signal(bool, str)
 
@@ -248,11 +260,14 @@ class GoldPulseController(
         self.app = app
         self.store = store or SettingsStore()
         self.settings: Settings = self.store.load()
+        configure_market_override_dir(self.store.home / "market_calendars")
         self._proxy_env_vars: set[str] = set()
         self._apply_proxy_env()
         if autostart_supported():
             self.settings.autostart = is_autostart_enabled()
-        reload_calendar(user_path=self.store.home / "holidays.json")
+        reload_calendar(
+            user_path=self.store.home / "holidays.json", prefer_newer=True
+        )
 
         self.window = OverlayWindow(self.settings)
         self.window.position_changed.connect(self._on_position_changed)
@@ -276,6 +291,16 @@ class GoldPulseController(
         self.update_bridge.progress.connect(self._on_update_progress)
         self.update_bridge.downloaded.connect(self._on_update_downloaded)
         self.update_bridge.download_failed.connect(self._on_update_download_failed)
+        self.calendar_bridge = CalendarBridge()
+        self.calendar_bridge.checked.connect(self._on_calendar_check_checked)
+        self.calendar_bridge.failed.connect(self._on_calendar_check_failed)
+        self.market_calendar_bridge = MarketCalendarBridge()
+        self.market_calendar_bridge.checked.connect(
+            self._on_market_calendar_checked
+        )
+        self.market_calendar_bridge.failed.connect(
+            self._on_market_calendar_check_failed
+        )
         self.proxy_probe_finished.connect(self._on_proxy_probe_finished)
 
         self._snapshot: Snapshot | None = None
@@ -326,6 +351,13 @@ class GoldPulseController(
         self._last_update_download_path: Path | None = None
         self._update_check_etag = ""
         self._startup_update_notice = None
+        self._calendar_checking = False
+        self._calendar_check_silent = True
+        self._calendar_check_thread: threading.Thread | None = None
+        self._calendar_check_etag = ""
+        self._market_calendar_checking = False
+        self._market_calendar_check_silent = True
+        self._market_calendar_check_thread: threading.Thread | None = None
         self._snooze_resume_pending = False
         self._proxy_testing = False
         self._hotkey_manager: GlobalHotkeyManager | None = None
@@ -376,6 +408,8 @@ class GoldPulseController(
         self._warn_calendar_if_needed()
         if start_feed and self.settings.auto_check_updates:
             QTimer.singleShot(2500, self._auto_check_updates)
+        self._setup_calendar_auto_update(start_feed)
+        self._setup_market_calendar_auto_update(start_feed)
         try:
             self._startup_update_notice = consume_update_notice(
                 self.store.home, __version__
@@ -510,6 +544,18 @@ class GoldPulseController(
         self.act_fetch_calendar = QAction("从 GitHub 更新休市日历…", self.reference_menu)
         self.act_fetch_calendar.triggered.connect(self._on_fetch_calendar_triggered)
         self.reference_menu.addAction(self.act_fetch_calendar)
+
+        self.act_auto_update_calendar = QAction(
+            "启动时自动更新休市与市场日历", self.reference_menu
+        )
+        self.act_auto_update_calendar.setCheckable(True)
+        self.act_auto_update_calendar.setToolTip(
+            "启动后及每 24 小时检查上金所休市日历与全球市场日历；仅当远端更新且 RSA 验签通过时自动应用"
+        )
+        self.act_auto_update_calendar.triggered.connect(
+            self._on_auto_update_calendar_toggled
+        )
+        self.reference_menu.addAction(self.act_auto_update_calendar)
 
         self.history_menu = self.menu.addMenu("历史与导出")
         self._style_menu(self.history_menu)
@@ -786,6 +832,9 @@ class GoldPulseController(
             else:
                 self.act_import_calendar.setText("导入休市日历…")
             self.act_restore_calendar.setVisible(bool(status.get("user_override")))
+            self.act_auto_update_calendar.setChecked(
+                bool(self.settings.auto_update_calendar)
+            )
 
             summary = self._alert_summary()
             if summary:
@@ -1044,7 +1093,16 @@ class GoldPulseController(
         status = calendar_status()
         expired = bool(status.get("expired"))
         error = status.get("error")
-        if not expired and not error:
+        latest = status.get("latest")
+        days_left = (
+            (latest - datetime.now().date()).days if latest is not None else None
+        )
+        near_expiry = (
+            not expired
+            and days_left is not None
+            and 0 <= days_left <= 30
+        )
+        if not expired and not error and not near_expiry:
             return
         if self._calendar_warned:
             return
@@ -1055,10 +1113,16 @@ class GoldPulseController(
                 "请在右键菜单 → 参考设置 中导入有效日历。"
             )
         else:
-            message = (
-                f"内置休市日历只覆盖到 {status['latest']}，今天的休市无法再由日历判断。"
-                "请在右键菜单 → 参考设置 → 导入/更新休市日历 中选择新的日历 JSON。"
-            )
+            if expired:
+                message = (
+                    f"当前休市日历只覆盖到 {status['latest']}，今天的休市无法再由日历判断。"
+                    "请在右键菜单 → 参考设置 → 更新休市日历，或检查自动更新是否已开启。"
+                )
+            else:
+                message = (
+                    f"当前休市日历只覆盖到 {status['latest']}（还剩 {days_left} 天）。"
+                    "程序会继续自动检查已签名的新日历，也可在右键菜单 → 参考设置中手动更新。"
+                )
         log.warning("休市日历提示: %s", message)
         if self.tray is not None:
             try:
@@ -1447,20 +1511,22 @@ class GoldPulseController(
             signature_text = self._fetch_remote_calendar_signature_text()
             if not self._verify_remote_calendar_signature(text, signature_text):
                 raise ValueError("远端日历 RSA 签名验证失败，已拒绝替换")
-            parse_calendar_text(text)
-            user_path = self.store.home / "holidays.json"
-            _atomic_write_text(user_path, text)
-            status = reload_calendar(user_path=user_path)
-            if status.get("error"):
-                raise ValueError(str(status["error"]))
+            data = parse_calendar_text(text)
+            current = calendar_status()
+            if calendar_order(
+                data.get("updated_at"), data.get("latest")
+            ) < calendar_order(current.get("updated_at"), current.get("latest")):
+                raise ValueError("远端日历比当前日历更旧，已拒绝降级")
+            status = self._apply_remote_calendar_text(text)
         except Exception as exc:  # noqa: BLE001
             self._notify("更新休市日历失败", f"无法从 GitHub 获取有效日历：{exc}")
             return
-        self._calendar_warned = False
-        self._reconcile_mode(force_normal=False)
+        self.settings.calendar_last_check = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
+        self.settings.calendar_last_error = ""
+        self.settings.calendar_failure_count = 0
+        self.settings.calendar_retry_at = 0.0
+        self._save_settings()
         self._sync_menu_checks()
-        self._update_tray_tooltip()
-        self._warn_calendar_if_needed()
         log.info(
             "休市日历已从 GitHub 更新 %s ~ %s",
             status["earliest"],
@@ -1473,50 +1539,16 @@ class GoldPulseController(
         )
 
     def _fetch_remote_calendar_text(self, timeout: float = 8.0) -> str:
-        if not REMOTE_CALENDAR_URL.startswith(
-            "https://raw.githubusercontent.com/likanchen/gold-pulse/"
-        ):
-            raise ValueError("日历地址不是受信任的仓库地址")
-        request = urllib.request.Request(
-            REMOTE_CALENDAR_URL,
-            headers={
-                "User-Agent": f"GoldPulse/{__version__}",
-                "Accept": "application/json, text/plain, */*",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(1_000_001)
-        if len(raw) > 1_000_000:
-            raise ValueError("日历文件超过 1 MB 限制")
-        return raw.decode("utf-8")
+        text, _etag = fetch_remote_calendar(etag="", timeout=timeout)
+        if text is None:
+            raise ValueError("远端日历请求未返回内容")
+        return text
 
     def _fetch_remote_calendar_signature_text(self, timeout: float = 8.0) -> str:
-        url = REMOTE_CALENDAR_URL + ".sig"
-        if not url.startswith(
-            "https://raw.githubusercontent.com/likanchen/gold-pulse/"
-        ):
-            raise ValueError("日历签名地址不是受信任的仓库地址")
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": f"GoldPulse/{__version__}",
-                "Accept": "text/plain, */*",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("日历签名文件超过 8 KB 限制")
-        return raw.decode("ascii")
+        return fetch_remote_calendar_signature(timeout=timeout)
 
     def _verify_remote_calendar_signature(self, text: str, signature_text: str) -> bool:
-        try:
-            signature = base64.b64decode(
-                signature_text.strip().encode("ascii"), validate=True
-            )
-        except (ValueError, UnicodeError):
-            return False
-        return verify_data_signature(normalized_calendar_bytes(text), signature)
+        return verify_remote_calendar_signature(text, signature_text)
 
     def _set_alert_snooze_until(self, until: float) -> None:
         self.settings.alert_snooze_until = max(0.0, float(until))
@@ -1676,7 +1708,8 @@ class GoldPulseController(
             f"窗口：可见={self.window.isVisible()}；置顶={bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}；锁定={self.settings.locked}；点击穿透={self.window._click_through}（设置={self.settings.click_through}，托盘可用={self.tray is not None}）",
             f"全局热键：{self._hotkey_manager.status_text() if self._hotkey_manager is not None else '未注册（离屏测试/非 Windows 平台）'}",
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
-            f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；错误={status['error'] or '无'}",
+            f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.calendar_last_check or '未记录'}；自动检查错误={self.settings.calendar_last_error or '无'}；旧覆盖已忽略={status.get('stale_user_override', False)}；错误={status['error'] or '无'}",
+            f"全球市场日历：自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.market_calendar_last_check or '未记录'}；错误={self.settings.market_calendar_last_error or '无'}；ETag 缓存={len(self.settings.market_calendar_etags)}",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
             f"溢价样本：当前可用={sample_count}；中位数={('%.3f' % _premium) if _premium is not None else '待校准'}；稳健离散度={('%.3f' % dispersion) if dispersion is not None else '无'}",
             f"历史回补：状态={self._backfill_state}；来源={self._history_provider or '未记录'}；内存点={len(self._reference_points)}；缓存点={len(self._cached_history)}",
@@ -1808,6 +1841,10 @@ class GoldPulseController(
             self._close_progress_dialog()
             if hasattr(self, "_tick_timer"):
                 self._tick_timer.stop()
+            if getattr(self, "_calendar_auto_timer", None) is not None:
+                self._calendar_auto_timer.stop()
+            if getattr(self, "_market_calendar_auto_timer", None) is not None:
+                self._market_calendar_auto_timer.stop()
             if self._hotkey_manager is not None:
                 self._hotkey_manager.stop()
                 self._hotkey_manager = None
@@ -2643,6 +2680,7 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
     from .widgets import CARD_H, CARD_W, GHOST_H, GHOST_W, WINDOW_H, WINDOW_W
     from .reference import ReferenceEstimate, UnifiedChartData
     from .trading_calendar import calendar_status
+    from .global_markets import market_status, validate_market_calendars
     from .updater import (
         GITHUB_REPO,
         UPDATE_KEY_ID,
@@ -2673,6 +2711,12 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert calendar["loaded_from"] == "bundled", "未从内置 holidays.json 载入休市日历"
         assert calendar["holiday_count"] >= 60 and str(calendar["latest"]) == "2027-12-31", "休市日历覆盖异常"
         assert calendar["error"] is None, f"休市日历加载错误: {calendar['error']}"
+        market_ids = validate_market_calendars()
+        assert set(market_ids) == {"sge", "comex", "ose", "mcx"}, "全球市场日历不完整"
+        from datetime import timezone
+        assert market_status(
+            "comex", datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)
+        ).is_open, "全球市场日历状态计算失败"
         assert controller.act_reference_params and controller.act_alert_paused, "新设置菜单缺失"
         assert GITHUB_REPO == "likanchen/gold-pulse" and parse_version(__version__), "OTA 配置缺失"
         assert UPDATE_KEY_ID and UPDATE_PUBLIC_MODULUS.bit_length() >= 3072, "OTA 签名公钥缺失"

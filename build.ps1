@@ -38,6 +38,7 @@ $common = @(
     '--name', 'GoldPulse', '--icon', (Join-Path $root 'assets\goldpulse.ico'),
     '--version-file', (Join-Path $root 'version_info.txt'), '--specpath', 'build_specs',
     '--add-data', ((Join-Path $root 'goldpulse\holidays.json') + ';goldpulse'),
+    '--add-data', ((Join-Path $root 'goldpulse\market_calendars') + ';goldpulse\market_calendars'),
     '--add-data', ((Join-Path $root 'goldpulse\update_public_key.json') + ';goldpulse'),
     '--exclude-module', 'tkinter', '--exclude-module', 'unittest',
     '--exclude-module', 'pydoc', '--exclude-module', 'idlelib',

@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "id": "mcx",
+  "display_order": 40,
+  "kind": "exchange",
+  "name": "印度多种商品交易所（MCX）黄金期货",
+  "exchange": "Multi Commodity Exchange of India",
+  "country": "IN",
+  "timezone": {
+    "name": "Asia/Kolkata",
+    "rule": "fixed",
+    "standard_offset_minutes": 330
+  },
+  "coverage": ["2026-01-01", "2027-12-31"],
+  "updated_at": "2026-12-26",
+  "source": "MCX 交易时间与 2026–2027 年交易节假日公告（2027 年公告：Circular 719/2026）",
+  "source_urls": [
+    "https://www.mcxindia.com/market-operations/trading-surveillance/trading-holidays",
+    "https://notifications.geojit.com/calendar/exchange-holidays-mcx.md",
+    "https://www.mcxindia.com/docs/default-source/circulars/english/2026/december/circular-719-2026.pdf"
+  ],
+  "notes": "非农产品上午时段 09:00–17:00、晚间时段 17:00 起；晚间收盘在美国夏令时为 23:30 IST，美国标准时间为 23:55 IST。部分节假日只关闭上午或晚间时段，已按 MCX 官方节假日的分时段状态建模。临时特别时段/特别交易公告未包含。",
+  "weekly": {
+    "sun": [],
+    "mon": [
+      {"id": "morning", "label": "上午时段", "open": "09:00", "close": "17:00"},
+      {
+        "id": "evening",
+        "label": "晚间时段",
+        "open": "17:00",
+        "close": "23:55",
+        "close_us_dst": "23:30"
+      }
+    ],
+    "tue": [
+      {"id": "morning", "label": "上午时段", "open": "09:00", "close": "17:00"},
+      {
+        "id": "evening",
+        "label": "晚间时段",
+        "open": "17:00",
+        "close": "23:55",
+        "close_us_dst": "23:30"
+      }
+    ],
+    "wed": [
+      {"id": "morning", "label": "上午时段", "open": "09:00", "close": "17:00"},
+      {
+        "id": "evening",
+        "label": "晚间时段",
+        "open": "17:00",
+        "close": "23:55",
+        "close_us_dst": "23:30"
+      }
+    ],
+    "thu": [
+      {"id": "morning", "label": "上午时段", "open": "09:00", "close": "17:00"},
+      {
+        "id": "evening",
+        "label": "晚间时段",
+        "open": "17:00",
+        "close": "23:55",
+        "close_us_dst": "23:30"
+      }
+    ],
+    "fri": [
+      {"id": "morning", "label": "上午时段", "open": "09:00", "close": "17:00"},
+      {
+        "id": "evening",
+        "label": "晚间时段",
+        "open": "17:00",
+        "close": "23:55",
+        "close_us_dst": "23:30"
+      }
+    ],
+    "sat": []
+  },
+  "exceptions": {
+    "2026-01-01": {"name": "New Year Day", "closed_sessions": ["evening"]},
+    "2026-01-26": {"name": "Republic Day", "closed": true},
+    "2026-03-03": {"name": "Holi (2nd day)", "closed_sessions": ["morning"]},
+    "2026-03-26": {"name": "Shri Ram Navmi", "closed_sessions": ["morning"]},
+    "2026-03-31": {"name": "Shri Mahavir Jayanti", "closed_sessions": ["morning"]},
+    "2026-04-03": {"name": "Good Friday", "closed": true},
+    "2026-04-14": {
+      "name": "Dr. Baba Saheb Ambedkar Jayanti",
+      "closed_sessions": ["morning"]
+    },
+    "2026-05-01": {"name": "Maharashtra Day", "closed_sessions": ["morning"]},
+    "2026-05-28": {"name": "Bakri Id", "closed_sessions": ["morning"]},
+    "2026-09-14": {"name": "Ganesh Chaturthi", "closed_sessions": ["morning"]},
+    "2026-10-02": {"name": "Mahatma Gandhi Jayanti", "closed": true},
+    "2026-10-20": {"name": "Dassera", "closed_sessions": ["morning"]},
+    "2026-11-10": {
+      "name": "Diwali-Balipratipada",
+      "closed_sessions": ["morning"]
+    },
+    "2026-11-24": {"name": "Guru Nanak Jayanti", "closed_sessions": ["morning"]},
+    "2026-12-25": {"name": "Christmas", "closed": true},
+    "2027-01-01": {"name": "New Year Day", "closed_sessions": ["evening"]},
+    "2027-01-26": {"name": "Republic Day", "closed": true},
+    "2027-03-10": {
+      "name": "Id-Ul-Fitr (Ramadan Eid)",
+      "closed_sessions": ["morning"]
+    },
+    "2027-03-22": {"name": "Holi (2nd day)", "closed_sessions": ["morning"]},
+    "2027-03-26": {"name": "Good Friday", "closed": true},
+    "2027-04-14": {
+      "name": "Dr. Baba Saheb Ambedkar Jayanti",
+      "closed_sessions": ["morning"]
+    },
+    "2027-04-15": {"name": "Shri Ram Navami", "closed_sessions": ["morning"]},
+    "2027-04-19": {"name": "Shri Mahavir Jayanti", "closed_sessions": ["morning"]},
+    "2027-05-17": {"name": "Bakri Id", "closed_sessions": ["morning"]},
+    "2027-06-16": {"name": "Muharram", "closed_sessions": ["morning"]},
+    "2027-10-29": {"name": "Diwali Laxmi Pujan*", "closed": true}
+  }
+}

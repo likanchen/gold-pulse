@@ -55,6 +55,17 @@ class Settings:
     update_last_check: str = ""
     update_failure_count: int = 0
     update_retry_at: float = 0.0
+    auto_update_calendar: bool = True
+    calendar_etag: str = ""
+    calendar_last_check: str = ""
+    calendar_last_error: str = ""
+    calendar_failure_count: int = 0
+    calendar_retry_at: float = 0.0
+    market_calendar_etags: dict[str, str] = field(default_factory=dict)
+    market_calendar_last_check: str = ""
+    market_calendar_last_error: str = ""
+    market_calendar_failure_count: int = 0
+    market_calendar_retry_at: float = 0.0
     alert_upper: float | None = None
     alert_lower: float | None = None
     alert_percent: float | None = None
@@ -123,6 +134,7 @@ class Settings:
             "offhours_reference",
             "long_holiday_recent",
             "auto_check_updates",
+            "auto_update_calendar",
             "alert_repeat",
             "alert_muted",
             "alert_paused",
@@ -176,10 +188,47 @@ class Settings:
         last_check = data.get("update_last_check")
         if isinstance(last_check, str):
             out.update_last_check = last_check.strip()[:40]
+        calendar_etag = data.get("calendar_etag")
+        if isinstance(calendar_etag, str):
+            out.calendar_etag = calendar_etag.strip()[:256]
+        calendar_last_check = data.get("calendar_last_check")
+        if isinstance(calendar_last_check, str):
+            out.calendar_last_check = calendar_last_check.strip()[:40]
+        calendar_last_error = data.get("calendar_last_error")
+        if isinstance(calendar_last_error, str):
+            out.calendar_last_error = calendar_last_error.strip()[:200]
+        market_etags = data.get("market_calendar_etags")
+        if isinstance(market_etags, dict):
+            for key, value in list(market_etags.items())[:32]:
+                if (
+                    isinstance(key, str)
+                    and re.fullmatch(r"[a-z0-9_]{1,32}", key)
+                    and isinstance(value, str)
+                ):
+                    out.market_calendar_etags[key] = value.strip()[:256]
+        market_last_check = data.get("market_calendar_last_check")
+        if isinstance(market_last_check, str):
+            out.market_calendar_last_check = market_last_check.strip()[:40]
+        market_last_error = data.get("market_calendar_last_error")
+        if isinstance(market_last_error, str):
+            out.market_calendar_last_error = market_last_error.strip()[:200]
         failures = data.get("update_failure_count", 0)
         if isinstance(failures, int) and not isinstance(failures, bool):
             out.update_failure_count = min(20, max(0, failures))
-        for key in ("update_retry_at", "alert_snooze_until"):
+        calendar_failures = data.get("calendar_failure_count", 0)
+        if isinstance(calendar_failures, int) and not isinstance(calendar_failures, bool):
+            out.calendar_failure_count = min(20, max(0, calendar_failures))
+        market_failures = data.get("market_calendar_failure_count", 0)
+        if isinstance(market_failures, int) and not isinstance(
+            market_failures, bool
+        ):
+            out.market_calendar_failure_count = min(20, max(0, market_failures))
+        for key in (
+            "update_retry_at",
+            "calendar_retry_at",
+            "market_calendar_retry_at",
+            "alert_snooze_until",
+        ):
             value = _finite_number(data.get(key, 0.0))
             if value is not None and value >= 0.0:
                 setattr(out, key, float(value))

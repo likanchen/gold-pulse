@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "id": "comex",
+  "display_order": 20,
+  "kind": "exchange",
+  "name": "纽约商品交易所（COMEX）黄金期货",
+  "exchange": "CME Group / COMEX",
+  "country": "US",
+  "timezone": {
+    "name": "America/Chicago",
+    "rule": "us",
+    "standard_offset_minutes": -360,
+    "dst_offset_minutes": -300
+  },
+  "coverage": ["2026-01-01", "2027-12-31"],
+  "updated_at": "2026-12-26",
+  "source": "CME Group Globex trading hours and 2026–2027 Energy & Metals holiday schedule",
+  "source_urls": [
+    "https://www.cmegroup.com/trading-hours.html",
+    "https://www.cmegroup.cn/gold/",
+    "https://www.cmegroup.com/tools-information/holiday-calendar.html"
+  ],
+  "notes": "CME Globex 能源与金属时段：周日 17:00 至周五 16:00（CT），每日 16:00–17:00 维护休市。美国节假日按 CME 公布的早收盘/全天休市执行；2026-06-19、2026-07-03 为 12:00 CT 提前收盘，2026-12-24 为 12:45 CT 且无夜市；2027-12-24 为 Christmas observed 全天休市。临时公告可能调整交易时间，使用前请核对 CME 官方公告。",
+  "weekly": {
+    "sun": [
+      {"id": "evening", "label": "周日夜盘", "open": "17:00", "close": "24:00"}
+    ],
+    "mon": [
+      {"id": "overnight", "label": "凌晨/日盘", "open": "00:00", "close": "16:00"},
+      {"id": "evening", "label": "夜盘", "open": "17:00", "close": "24:00"}
+    ],
+    "tue": [
+      {"id": "overnight", "label": "凌晨/日盘", "open": "00:00", "close": "16:00"},
+      {"id": "evening", "label": "夜盘", "open": "17:00", "close": "24:00"}
+    ],
+    "wed": [
+      {"id": "overnight", "label": "凌晨/日盘", "open": "00:00", "close": "16:00"},
+      {"id": "evening", "label": "夜盘", "open": "17:00", "close": "24:00"}
+    ],
+    "thu": [
+      {"id": "overnight", "label": "凌晨/日盘", "open": "00:00", "close": "16:00"},
+      {"id": "evening", "label": "夜盘", "open": "17:00", "close": "24:00"}
+    ],
+    "fri": [
+      {"id": "overnight", "label": "凌晨/日盘", "open": "00:00", "close": "16:00"}
+    ],
+    "sat": []
+  },
+  "exceptions": {
+    "2026-01-01": {"name": "New Year's Day", "closed": true},
+    "2026-01-19": {
+      "name": "Martin Luther King Jr. Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2026-02-16": {
+      "name": "Presidents' Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2026-04-03": {"name": "Good Friday", "closed": true},
+    "2026-05-25": {
+      "name": "Memorial Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2026-06-19": {
+      "name": "Juneteenth (observed)",
+      "session_overrides": {"overnight": {"close": "12:00"}}
+    },
+    "2026-07-03": {
+      "name": "Independence Day (observed)",
+      "session_overrides": {"overnight": {"close": "12:00"}}
+    },
+    "2026-09-07": {
+      "name": "Labor Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2026-11-26": {
+      "name": "Thanksgiving Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2026-11-27": {
+      "name": "Day after Thanksgiving",
+      "session_overrides": {"overnight": {"close": "13:45"}}
+    },
+    "2026-12-24": {
+      "name": "Christmas Eve",
+      "session_overrides": {
+        "overnight": {"close": "12:45"},
+        "evening": {"closed": true}
+      }
+    },
+    "2026-12-25": {"name": "Christmas Day", "closed": true},
+    "2027-01-01": {"name": "New Year's Day", "closed": true},
+    "2027-01-18": {
+      "name": "Martin Luther King Jr. Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-02-15": {
+      "name": "Presidents' Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-03-26": {"name": "Good Friday", "closed": true},
+    "2027-05-31": {
+      "name": "Memorial Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-06-18": {
+      "name": "Juneteenth (observed)",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-07-05": {
+      "name": "Independence Day (observed)",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-09-06": {
+      "name": "Labor Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-11-25": {
+      "name": "Thanksgiving Day",
+      "session_overrides": {"overnight": {"close": "13:30"}}
+    },
+    "2027-11-26": {
+      "name": "Day after Thanksgiving",
+      "session_overrides": {"overnight": {"close": "13:45"}}
+    },
+    "2027-12-24": {"name": "Christmas Day (observed)", "closed": true}
+  }
+}

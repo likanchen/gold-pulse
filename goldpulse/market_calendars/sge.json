@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "id": "sge",
+  "display_order": 10,
+  "kind": "exchange",
+  "name": "上海黄金交易所（SGE）",
+  "exchange": "Shanghai Gold Exchange",
+  "country": "CN",
+  "timezone": {
+    "name": "Asia/Shanghai",
+    "rule": "fixed",
+    "standard_offset_minutes": 480
+  },
+  "coverage": ["2026-01-01", "2027-12-31"],
+  "updated_at": "2026-12-21",
+  "source": "上海黄金交易所 2026–2027 年度部分节假日休市安排公告；上海黄金交易所现货合约交易时间",
+  "source_urls": [
+    "https://sge.com.cn/h5_sjzx/wzxq/10007108",
+    "https://sge.com.cn/cpfw/Product_service"
+  ],
+  "notes": "节假日与“无夜市”例外由现有 trading_calendar（已签名 holidays.json）动态提供，避免重复维护；交易时间取现货黄金日盘 09:00–15:30、夜盘 20:00–次日 02:30。",
+  "holiday_provider": "sge_calendar",
+  "weekly": {
+    "mon": [
+      {"id": "day", "label": "日盘", "open": "09:00", "close": "15:30"},
+      {"id": "night", "label": "夜盘", "open": "20:00", "close": "02:30"}
+    ],
+    "tue": [
+      {"id": "day", "label": "日盘", "open": "09:00", "close": "15:30"},
+      {"id": "night", "label": "夜盘", "open": "20:00", "close": "02:30"}
+    ],
+    "wed": [
+      {"id": "day", "label": "日盘", "open": "09:00", "close": "15:30"},
+      {"id": "night", "label": "夜盘", "open": "20:00", "close": "02:30"}
+    ],
+    "thu": [
+      {"id": "day", "label": "日盘", "open": "09:00", "close": "15:30"},
+      {"id": "night", "label": "夜盘", "open": "20:00", "close": "02:30"}
+    ],
+    "fri": [
+      {"id": "day", "label": "日盘", "open": "09:00", "close": "15:30"},
+      {"id": "night", "label": "夜盘", "open": "20:00", "close": "02:30"}
+    ],
+    "sat": [],
+    "sun": []
+  },
+  "exceptions": {}
+}

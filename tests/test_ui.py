@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +24,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from goldpulse import MAX_UI_SCALE, MIN_UI_SCALE, __version__  # noqa: E402
 from goldpulse import theme  # noqa: E402
 from goldpulse.app import GoldPulseController, reset_settings_file  # noqa: E402
+from goldpulse.global_markets import (  # noqa: E402
+    clear_market_cache,
+    market_info,
+    parse_market_calendar_text,
+)
 from goldpulse.market import (  # noqa: E402
     BEIJING_TZ,
     KLINE_SOURCE,
@@ -39,7 +44,11 @@ from goldpulse.reference import (  # noqa: E402
     parse_sina_reference,
 )
 from goldpulse.settings import Settings, SettingsStore  # noqa: E402
-from goldpulse.trading_calendar import calendar_status  # noqa: E402
+from goldpulse.trading_calendar import (  # noqa: E402
+    calendar_status,
+    load_bundled_calendar,
+    parse_calendar_text,
+)
 from goldpulse.widgets import (  # noqa: E402
     CARD_H,
     CARD_W,
@@ -95,6 +104,27 @@ SINA_REF_TEXT = (
     '6.715900,6.707100,6.714000,离岸人民币（香港）,0.070000,0.005000,0.001312,,'
     '6.995700,6.642700,,2026-12-22";'
 )
+
+
+def newer_calendar_text() -> str:
+    payload = json.loads(
+        (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
+    )
+    payload["source"] = "测试远端休市日历"
+    payload["updated_at"] = "2027-01-01"
+    payload["coverage"] = ["2026-01-01", "2028-12-31"]
+    payload["holidays"]["2028-01-01"] = "2028 元旦"
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def newer_market_text(market_id: str = "comex") -> str:
+    payload = json.loads(
+        (ROOT / "goldpulse" / "market_calendars" / f"{market_id}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    payload["updated_at"] = "2027-02-01"
+    return json.dumps(payload, ensure_ascii=False)
 
 
 class FakeAlertDialog:
@@ -1790,6 +1820,198 @@ class UiTests(unittest.TestCase):
         self.assertTrue(
             verify_data_signature(normalized_calendar_bytes(cert_text), signature)
         )
+
+    def test_auto_calendar_background_check_applies_newer_calendar(self):
+        ctrl = self.controller
+        self.addCleanup(load_bundled_calendar)
+        text = newer_calendar_text()
+
+        class ImmediateThread:
+            def __init__(self, target, name=None, daemon=None):
+                self._target = target
+
+            def start(self):
+                self._target()
+
+        with patch(
+            "goldpulse.calendar_update.threading.Thread", ImmediateThread
+        ), patch(
+            "goldpulse.calendar_update.fetch_remote_calendar",
+            return_value=(text, '"etag-new"'),
+        ), patch(
+            "goldpulse.calendar_update.fetch_remote_calendar_signature",
+            return_value="sig",
+        ), patch(
+            "goldpulse.calendar_update.verify_remote_calendar_signature",
+            return_value=True,
+        ), patch.object(ctrl, "_notify") as notify:
+            ctrl._start_calendar_check(silent=True)
+        self.assertFalse(ctrl._calendar_checking)
+        self.assertTrue((self.store.home / "holidays.json").is_file())
+        status = calendar_status()
+        self.assertTrue(status["user_override"])
+        self.assertEqual(status["updated_at"], "2027-01-01")
+        self.assertEqual(status["latest"].isoformat(), "2028-12-31")
+        self.assertEqual(ctrl.settings.calendar_etag, '"etag-new"')
+        self.assertEqual(ctrl.settings.calendar_failure_count, 0)
+        self.assertEqual(ctrl.settings.calendar_retry_at, 0.0)
+        self.assertTrue(ctrl.settings.calendar_last_check)
+        notify.assert_called_once()
+        self.assertIn("自动更新", notify.call_args.args[0])
+
+    def test_auto_calendar_unchanged_older_and_toggle(self):
+        ctrl = self.controller
+        self.addCleanup(load_bundled_calendar)
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_calendar_check_checked(
+                {"unchanged": True, "etag": '"etag-304"'}
+            )
+        self.assertEqual(ctrl.settings.calendar_etag, '"etag-304"')
+        self.assertTrue(ctrl.settings.calendar_last_check)
+        notify.assert_not_called()
+        self.assertFalse((self.store.home / "holidays.json").exists())
+
+        older = json.loads(
+            (ROOT / "goldpulse" / "holidays.json").read_text(encoding="utf-8")
+        )
+        older["updated_at"] = "2026-01-01"
+        text = json.dumps(older, ensure_ascii=False)
+        data = parse_calendar_text(text)
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_calendar_check_checked(
+                {
+                    "unchanged": False,
+                    "etag": '"etag-older"',
+                    "text": text,
+                    "data": data,
+                }
+            )
+        notify.assert_not_called()
+        self.assertFalse((self.store.home / "holidays.json").exists())
+        self.assertEqual(calendar_status()["updated_at"], "2026-12-21")
+
+        self.assertTrue(ctrl.act_auto_update_calendar.isChecked())
+        ctrl.act_auto_update_calendar.trigger()
+        self.assertFalse(ctrl.settings.auto_update_calendar)
+        self.assertFalse(self.store.load().auto_update_calendar)
+        self.assertFalse(ctrl.act_auto_update_calendar.isChecked())
+
+    def test_auto_calendar_failure_backoff_and_scheduling(self):
+        ctrl = self.controller
+        with patch.object(ctrl, "_start_calendar_check") as start:
+            ctrl._auto_check_calendar()
+        start.assert_called_once_with(silent=True)
+
+        ctrl._calendar_check_silent = False
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_calendar_check_failed("临时网络错误")
+        self.assertEqual(ctrl.settings.calendar_failure_count, 1)
+        self.assertEqual(ctrl.settings.calendar_last_error, "临时网络错误")
+        self.assertGreater(ctrl.settings.calendar_retry_at, time.time())
+        notify.assert_called_once_with("检查休市日历失败", "临时网络错误")
+        with patch.object(ctrl, "_start_calendar_check") as start:
+            ctrl._auto_check_calendar()
+        start.assert_not_called()
+
+    def test_calendar_near_expiry_warning(self):
+        ctrl = self.controller
+        ctrl._calendar_warned = False
+        ctrl.tray = MagicMock()
+        latest = (datetime.now() + timedelta(days=5)).date()
+        with patch(
+            "goldpulse.app.calendar_status",
+            return_value={
+                "expired": False,
+                "error": None,
+                "latest": latest,
+            },
+        ):
+            ctrl._warn_calendar_if_needed()
+            ctrl._warn_calendar_if_needed()
+        ctrl.tray.showMessage.assert_called_once()
+        message = ctrl.tray.showMessage.call_args.args[1]
+        self.assertIn("还剩 5 天", message)
+        self.assertIn("自动检查", message)
+
+    def test_market_calendar_auto_update_applies_newer_remote(self):
+        ctrl = self.controller
+        text = newer_market_text("comex")
+        info = parse_market_calendar_text(text, expected_id="comex")
+        target = self.store.home / "market_calendars" / "comex.json"
+        self.addCleanup(lambda: target.unlink(missing_ok=True))
+        self.addCleanup(clear_market_cache)
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_market_calendar_checked(
+                {
+                    "items": {
+                        "comex": {
+                            "unchanged": False,
+                            "etag": '"etag-new"',
+                            "text": text,
+                            "info": info,
+                        }
+                    },
+                    "errors": {},
+                }
+            )
+        self.assertTrue(target.is_file())
+        self.assertEqual(market_info("comex")["updated_at"], "2027-02-01")
+        self.assertEqual(
+            ctrl.settings.market_calendar_etags.get("comex"), '"etag-new"'
+        )
+        self.assertEqual(ctrl.settings.market_calendar_last_error, "")
+        self.assertEqual(ctrl.settings.market_calendar_failure_count, 0)
+        self.assertTrue(ctrl.settings.market_calendar_last_check)
+        notify.assert_called_once()
+        self.assertIn("全球市场日历", notify.call_args.args[0])
+
+    def test_market_calendar_auto_update_ignores_older_and_records_errors(self):
+        ctrl = self.controller
+        older = json.loads(
+            (ROOT / "goldpulse" / "market_calendars" / "comex.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        older["updated_at"] = "2026-01-01"
+        text = json.dumps(older, ensure_ascii=False)
+        info = parse_market_calendar_text(text, expected_id="comex")
+        target = self.store.home / "market_calendars" / "comex.json"
+        self.addCleanup(clear_market_cache)
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_market_calendar_checked(
+                {
+                    "items": {
+                        "comex": {
+                            "unchanged": False,
+                            "etag": '"older"',
+                            "text": text,
+                            "info": info,
+                        }
+                    },
+                    "errors": {"ose": "网络失败"},
+                }
+            )
+        self.assertFalse(target.exists())
+        notify.assert_not_called()
+        self.assertEqual(ctrl.settings.market_calendar_failure_count, 1)
+        self.assertIn("ose", ctrl.settings.market_calendar_last_error)
+        self.assertGreater(ctrl.settings.market_calendar_retry_at, time.time())
+
+    def test_market_calendar_auto_check_scheduling_and_failure(self):
+        ctrl = self.controller
+        with patch.object(ctrl, "_start_market_calendar_check") as start:
+            ctrl._auto_check_market_calendars()
+        start.assert_called_once_with()
+        ctrl._market_calendar_check_silent = False
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_market_calendar_check_failed("临时网络错误")
+        self.assertEqual(ctrl.settings.market_calendar_failure_count, 1)
+        self.assertEqual(ctrl.settings.market_calendar_last_error, "临时网络错误")
+        self.assertGreater(ctrl.settings.market_calendar_retry_at, time.time())
+        notify.assert_called_once_with("检查全球市场日历失败", "临时网络错误")
+        with patch.object(ctrl, "_start_market_calendar_check") as start:
+            ctrl._auto_check_market_calendars()
+        start.assert_not_called()
 
     def test_settings_export_import_and_reset(self):
         ctrl = self.controller

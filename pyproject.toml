@@ -27,4 +27,5 @@ files = [
     "goldpulse/trading_calendar.py",
     "goldpulse/hotkeys.py",
     "goldpulse/history_chart.py",
+    "goldpulse/global_markets.py",
 ]

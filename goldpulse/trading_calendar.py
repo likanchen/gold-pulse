@@ -61,6 +61,7 @@ NO_NIGHT_SESSION_DATES: frozenset[date] = frozenset()
 CALENDAR_SOURCE = ""
 CALENDAR_UPDATED = ""
 CALENDAR_USER_OVERRIDE = False
+CALENDAR_STALE_USER_OVERRIDE = False
 CALENDAR_ERROR: str | None = None
 CALENDAR_LOADED_FROM = "bundled"
 
@@ -169,6 +170,21 @@ def _bundled_path() -> Path:
     return candidates[0]
 
 
+def calendar_order(updated_at: Any, latest: Any) -> tuple[str, str]:
+    """Sortable freshness key for calendars (updated_at date, coverage end)."""
+
+    updated = str(updated_at or "").strip()
+    if isinstance(latest, date):
+        latest_text = latest.isoformat()
+    else:
+        raw = str(latest or "").strip()
+        try:
+            latest_text = date.fromisoformat(raw).isoformat()
+        except ValueError:
+            latest_text = raw
+    return updated, latest_text
+
+
 def normalized_calendar_bytes(text: str) -> bytes:
     """日历文本的规范化 UTF-8 字节（换行统一为 LF，避免 Windows 检出差异）。"""
 
@@ -200,25 +216,41 @@ def _apply_parsed(data: dict[str, Any], *, from_user: bool, loaded_from: str) ->
     CALENDAR_LOADED_FROM = loaded_from
 
 
-def load_bundled_calendar() -> None:
-    global CALENDAR_ERROR, CALENDAR_LOADED_FROM
+def _load_bundled_data() -> tuple[dict[str, Any], str | None, str]:
     path = _bundled_path()
     try:
-        data = parse_calendar_text(path.read_text(encoding="utf-8"))
+        return parse_calendar_text(path.read_text(encoding="utf-8")), None, "bundled"
     except Exception as exc:  # noqa: BLE001 - 数据文件损坏时用内置兜底，避免启动失败
         log.warning("内置节假日日历读取失败，使用兜底数据: %s", exc)
-        data = parse_calendar_payload(_fallback_payload())
-        _apply_parsed(data, from_user=False, loaded_from="fallback")
-        CALENDAR_ERROR = f"内置日历读取失败：{exc}"
-        return
-    _apply_parsed(data, from_user=False, loaded_from="bundled")
+        return (
+            parse_calendar_payload(_fallback_payload()),
+            f"内置日历读取失败：{exc}",
+            "fallback",
+        )
 
 
-def reload_calendar(user_path: Path | None = None) -> dict[str, Any]:
-    """启动/导入后重新加载：优先校验用户日历，失败回退内置并记录错误。"""
+def load_bundled_calendar() -> None:
+    global CALENDAR_ERROR, CALENDAR_STALE_USER_OVERRIDE
+    data, error, loaded_from = _load_bundled_data()
+    _apply_parsed(data, from_user=False, loaded_from=loaded_from)
+    CALENDAR_ERROR = error
+    CALENDAR_STALE_USER_OVERRIDE = False
 
-    global CALENDAR_ERROR
-    load_bundled_calendar()
+
+def reload_calendar(
+    user_path: Path | None = None, *, prefer_newer: bool = False
+) -> dict[str, Any]:
+    """启动/导入后重新加载：优先校验用户日历，失败回退内置并记录错误。
+
+    prefer_newer=True 用于启动：忽略比内置日历更旧的本地覆盖，避免旧覆盖
+    遮蔽随程序升级带来的新日历；显式导入仍由调用方控制。
+    """
+
+    global CALENDAR_ERROR, CALENDAR_STALE_USER_OVERRIDE
+    bundled_data, bundled_error, loaded_from = _load_bundled_data()
+    _apply_parsed(bundled_data, from_user=False, loaded_from=loaded_from)
+    CALENDAR_ERROR = bundled_error
+    CALENDAR_STALE_USER_OVERRIDE = False
     if user_path is not None:
         path = Path(user_path)
         if path.is_file():
@@ -228,7 +260,19 @@ def reload_calendar(user_path: Path | None = None) -> dict[str, Any]:
                 CALENDAR_ERROR = f"用户日历无效，已使用内置日历：{exc}"
                 log.warning("%s", CALENDAR_ERROR)
             else:
-                _apply_parsed(data, from_user=True, loaded_from="user")
+                if prefer_newer and calendar_order(
+                    data.get("updated_at"), data.get("latest")
+                ) < calendar_order(
+                    bundled_data.get("updated_at"), bundled_data.get("latest")
+                ):
+                    CALENDAR_STALE_USER_OVERRIDE = True
+                    log.info(
+                        "忽略比内置日历更旧的本机覆盖日历（%s vs %s）",
+                        data.get("updated_at") or "未记录",
+                        bundled_data.get("updated_at") or "未记录",
+                    )
+                else:
+                    _apply_parsed(data, from_user=True, loaded_from="user")
     if CALENDAR_ERROR is None and CALENDAR_LOADED_FROM == "fallback":
         CALENDAR_ERROR = CALENDAR_ERROR or "内置日历数据损坏"
     return calendar_status()
@@ -244,6 +288,7 @@ def calendar_status(today: date | None = None) -> dict[str, Any]:
         "holiday_count": len(HOLIDAY_NAMES),
         "no_night_count": len(NO_NIGHT_SESSION_DATES),
         "user_override": CALENDAR_USER_OVERRIDE,
+        "stale_user_override": CALENDAR_STALE_USER_OVERRIDE,
         "loaded_from": CALENDAR_LOADED_FROM,
         "error": CALENDAR_ERROR,
         "expired": current > CALENDAR_LATEST,
