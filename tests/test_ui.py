@@ -54,6 +54,7 @@ from goldpulse.widgets import (  # noqa: E402
     CARD_W,
     GHOST_H,
     GHOST_W,
+    MARKET_STRIP_EXTRA,
     WINDOW_H,
     WINDOW_W,
 )
@@ -281,6 +282,10 @@ class UiTests(unittest.TestCase):
         self.assertEqual(card.width(), CARD_W)
         self.assertEqual(card.height(), CARD_H)
         self.assertTrue(card.chart.geometry().bottom() < card.footer_widget.geometry().top())
+        self.assertTrue(card.chart.geometry().bottom() < card.market_strip.geometry().top())
+        self.assertTrue(
+            card.market_strip.geometry().bottom() < card.footer_widget.geometry().top()
+        )
         self.assertTrue(card.price_display.geometry().bottom() < card.range_panel.geometry().top())
         self.assertTrue(card.range_panel.geometry().bottom() < card.chart.geometry().top())
 
@@ -1757,9 +1762,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(dialog.values()["proxy_url"], "http://127.0.0.1:7890")
         self.assertTrue(dialog.proxy_test_btn.isEnabled())
 
-    def test_market_status_panel_selection_and_coverage_label(self):
+    def test_market_status_strip_selection_and_coverage_label(self):
         from goldpulse.global_markets import market_status
-        from goldpulse.market_status_ui import MarketStatusPanel
 
         sge = market_status(
             "sge", datetime(2026, 1, 5, 10, 0, tzinfo=BEIJING_TZ)
@@ -1769,32 +1773,27 @@ class UiTests(unittest.TestCase):
         )
         self.assertEqual(sge.status, "open")
         self.assertEqual(comex.status, "closed")
+        strip = self.controller.window.card.market_strip
         with patch(
             "goldpulse.market_status_ui.market_statuses",
             return_value=[sge, comex],
         ):
-            panel = MarketStatusPanel(
-                None, ["comex", "sge"], always_on_top=False
-            )
-            self.addCleanup(panel.shutdown)
-            self.assertEqual(panel.selected_markets(), ["sge", "comex"])
-            self.assertIn("仅覆盖已接入市场", panel.subtitle_label.text())
-            self.assertIn("SGE / COMEX / OSE / MCX", panel.subtitle_label.text())
-            self.assertIn("北京时间", panel.timezone_label.text())
-            self.assertIn("2026–2027", panel.coverage_label.text())
-            self.assertFalse(panel._rows["sge"].isHidden())
-            self.assertTrue(panel._rows["ose"].isHidden())
-            panel.refresh()
-            self.assertEqual(panel.status_labels["sge"].text(), "开市")
-            self.assertEqual(panel.status_labels["comex"].text(), "休市")
-            self.assertTrue(panel.detail_labels["sge"].text().startswith("至 "))
-            self.assertTrue(
-                panel.detail_labels["comex"].text().startswith("下次 ")
-            )
-            panel.set_markets([])
-            self.assertTrue(panel._rows["sge"].isHidden())
-            self.assertFalse(panel.placeholder_label.isHidden())
-            self.assertIn("未选择市场", panel.placeholder_label.text())
+            strip.set_markets(["comex", "sge"])
+            self.assertEqual(strip.selected_markets(), ["sge", "comex"])
+            self.assertEqual(strip.title_label.text(), "全球市场")
+            self.assertIn("仅覆盖已接入市场", strip.caption_label.text())
+            self.assertEqual(strip.chips["sge"].text(), "SGE 开")
+            self.assertEqual(strip.chips["comex"].text(), "COMEX 休")
+            self.assertFalse(strip.chips["sge"].isHidden())
+            self.assertTrue(strip.chips["ose"].isHidden())
+            self.assertIn("开市", strip.chips["sge"].toolTip())
+            self.assertIn("北京时间", strip.chips["sge"].toolTip())
+            self.assertIn("休市", strip.chips["comex"].toolTip())
+            strip.set_markets([])
+            self.assertTrue(strip.chips["sge"].isHidden())
+            self.assertFalse(strip.placeholder_label.isHidden())
+            self.assertEqual(strip.placeholder_label.text(), "未选择市场")
+        strip.set_markets(["sge", "comex", "ose", "mcx"])
 
     def test_settings_dialog_market_status_controls(self):
         from goldpulse.dialogs import SettingsDialog as RealSettingsDialog
@@ -1817,6 +1816,11 @@ class UiTests(unittest.TestCase):
 
     def test_settings_center_applies_market_status_selection(self):
         ctrl = self.controller
+        card = ctrl.window.card
+        strip = card.market_strip
+        self.assertTrue(strip.isVisible())
+        self.assertEqual(card.height(), CARD_H)
+        self.assertEqual(ctrl.window.height(), WINDOW_H)
         values = {
             "display_mode": ctrl.settings.display_mode,
             "background_alpha": ctrl.settings.background_alpha,
@@ -1835,22 +1839,34 @@ class UiTests(unittest.TestCase):
             ctrl._on_settings_center_triggered()
         self.assertFalse(ctrl.settings.market_status_enabled)
         self.assertEqual(ctrl.settings.market_status_markets, ["sge", "ose"])
-        self.assertFalse(ctrl.market_panel.isVisible())
+        self.assertFalse(strip.isVisible())
+        self.assertEqual(card.height(), CARD_H - MARKET_STRIP_EXTRA)
+        self.assertEqual(ctrl.window.height(), WINDOW_H - MARKET_STRIP_EXTRA)
         values["market_status_enabled"] = True
         with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
             ctrl._on_settings_center_triggered()
         self.assertTrue(ctrl.settings.market_status_enabled)
-        self.assertTrue(ctrl.market_panel.isVisible())
-        self.assertEqual(ctrl.market_panel.selected_markets(), ["sge", "ose"])
+        self.assertTrue(strip.isVisible())
+        self.assertEqual(strip.selected_markets(), ["sge", "ose"])
+        self.assertEqual(card.height(), CARD_H)
+        self.assertEqual(ctrl.window.height(), WINDOW_H)
 
-    def test_market_status_panel_follows_window_visibility(self):
+    def test_market_status_strip_embedded_in_card_and_ghost_mode(self):
         ctrl = self.controller
         self.assertTrue(ctrl.settings.market_status_enabled)
-        self.assertTrue(ctrl.market_panel.isVisible())
-        ctrl.hide_window()
-        self.assertFalse(ctrl.market_panel.isVisible())
-        ctrl.show_window()
-        self.assertTrue(ctrl.market_panel.isVisible())
+        card = ctrl.window.card
+        strip = card.market_strip
+        self.assertIs(strip.parent(), card)
+        self.assertFalse(strip.isWindow())
+        self.assertTrue(strip.isVisible())
+        ctrl.window.set_ghost_mode(True)
+        self.assertFalse(strip.isVisible())
+        self.assertEqual(card.height(), GHOST_H)
+        self.assertEqual(ctrl.window.size().height(), GHOST_H)
+        ctrl.window.set_ghost_mode(False)
+        self.assertTrue(strip.isVisible())
+        self.assertEqual(card.height(), CARD_H)
+        self.assertEqual(ctrl.window.height(), WINDOW_H)
 
     def test_alert_snooze_blocks_trigger_until_cleared(self):
         ctrl = self.controller

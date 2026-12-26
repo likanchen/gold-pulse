@@ -51,9 +51,12 @@ from .reference import (
     format_quote_age,
     warning_summary,
 )
+from .market_status_ui import MarketStatusStrip
 
 CARD_W = 376
-CARD_H = 320
+CARD_H = 346
+MARKET_STRIP_EXTRA = 26
+CARD_H_NO_MARKET = CARD_H - MARKET_STRIP_EXTRA
 GHOST_W = 300
 GHOST_H = 126
 SHADOW_MARGIN = 14
@@ -1545,6 +1548,7 @@ class Card(QWidget):
         self._estimate_warnings: tuple[str, ...] = ()
         self._estimate_recent = False
         self._estimate_history_provider = ""
+        self._market_strip_enabled = True
         self.setFixedSize(CARD_W, CARD_H)
 
         self.coin = CoinBadge()
@@ -1582,6 +1586,7 @@ class Card(QWidget):
         self.price_display = PriceDisplay()
         self.range_panel = RangePanel()
         self.chart = PriceChart()
+        self.market_strip = MarketStatusStrip(self)
 
         self.time_label = self._make_label("行情时间 --:--", 10.0, QFont.Weight.Medium, theme.TEXT_MUTED)
         self.fresh_label = self._make_label(
@@ -1615,6 +1620,7 @@ class Card(QWidget):
             self.price_display,
             self.range_panel,
             self.chart,
+            self.market_strip,
             self.time_label,
             self.fresh_label,
         ]
@@ -1629,6 +1635,7 @@ class Card(QWidget):
         if self._ghost:
             self.header_widget.hide()
             self.footer_widget.hide()
+            self.market_strip.hide()
             root.setContentsMargins(_px(6, s), _px(3, s), _px(6, s), _px(3, s))
             root.addWidget(self.price_display)
             root.addSpacing(_px(2, s))
@@ -1646,6 +1653,12 @@ class Card(QWidget):
             root.addSpacing(_px(8, s))
             root.addWidget(self.chart)
             root.addSpacing(_px(2, s))
+            if self._market_strip_enabled:
+                self.market_strip.show()
+                root.addWidget(self.market_strip)
+                root.addSpacing(_px(4, s))
+            else:
+                self.market_strip.hide()
             root.addWidget(self.footer_widget)
         self.header_widget.layout().activate()
         self.footer_widget.layout().activate()
@@ -1660,6 +1673,9 @@ class Card(QWidget):
         return label
 
     # ---- 外部状态接口 -----------------------------------------------------
+    def _full_height(self) -> int:
+        return CARD_H if self._market_strip_enabled else CARD_H_NO_MARKET
+
     def set_alpha(self, value: float) -> None:
         self._alpha = float(value)
         self.update()
@@ -1676,6 +1692,7 @@ class Card(QWidget):
         self.price_display.set_ui_scale(scale)
         self.range_panel.set_ui_scale(scale)
         self.chart.set_ui_scale(scale)
+        self.market_strip.set_ui_scale(scale)
         self.title_label.setFont(theme.ui_font(15.0 * scale, QFont.Weight.DemiBold))
         self.subtitle_label.setFont(theme.ui_font(10.0 * scale, QFont.Weight.Medium))
         self.time_label.setFont(theme.ui_font(10.0 * scale, QFont.Weight.Medium))
@@ -1685,7 +1702,7 @@ class Card(QWidget):
         self._title_col.setSpacing(-_px(1, scale))
         self.setFixedSize(
             _px(GHOST_W if self._ghost else CARD_W, scale),
-            _px(GHOST_H if self._ghost else CARD_H, scale),
+            _px(GHOST_H if self._ghost else self._full_height(), scale),
         )
         self._rebuild_layout()
         self.update()
@@ -1700,7 +1717,19 @@ class Card(QWidget):
         self.chart.set_ghost(ghost)
         self.setFixedSize(
             _px(GHOST_W if ghost else CARD_W, self._scale),
-            _px(GHOST_H if ghost else CARD_H, self._scale),
+            _px(GHOST_H if ghost else self._full_height(), self._scale),
+        )
+        self._rebuild_layout()
+        self.update()
+
+    def set_market_strip_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._market_strip_enabled:
+            return
+        self._market_strip_enabled = enabled
+        self.setFixedSize(
+            _px(GHOST_W if self._ghost else CARD_W, self._scale),
+            _px(GHOST_H if self._ghost else self._full_height(), self._scale),
         )
         self._rebuild_layout()
         self.update()

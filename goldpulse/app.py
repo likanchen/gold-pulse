@@ -57,7 +57,6 @@ from .market_calendar_update import (
     MarketCalendarBridge,
     MarketCalendarUpdateMixin,
 )
-from .market_status_ui import MarketStatusPanel
 from .hotkeys import (
     HOTKEY_CLICK_THROUGH_ID,
     HOTKEY_TOGGLE_WINDOW_ID,
@@ -271,11 +270,6 @@ class GoldPulseController(
         )
 
         self.window = OverlayWindow(self.settings)
-        self.market_panel = MarketStatusPanel(
-            self.window,
-            self.settings.market_status_markets,
-            always_on_top=self.settings.always_on_top,
-        )
         self.window.position_changed.connect(self._on_position_changed)
         self.window.menu_requested.connect(self._show_menu_at)
         self.window.close_requested.connect(self._on_close_requested)
@@ -902,8 +896,6 @@ class GoldPulseController(
     def _on_top_triggered(self, checked: bool) -> None:
         self.settings.always_on_top = bool(checked)
         self.window.set_always_on_top(bool(checked))
-        self.market_panel.set_always_on_top(bool(checked))
-        self._sync_market_status_panel()
         self._save_settings()
 
     def _on_lock_triggered(self, checked: bool) -> None:
@@ -1513,11 +1505,15 @@ class GoldPulseController(
             valid_market_ids = {
                 str(item.get("id") or "") for item in list_markets()
             }
-            self.settings.market_status_markets = [
-                str(market_id)
-                for market_id in dict.fromkeys(market_status_markets)
-                if str(market_id) in valid_market_ids
-            ]
+            selected_markets: list[str] = []
+            for market_id in market_status_markets:
+                if (
+                    isinstance(market_id, str)
+                    and market_id in valid_market_ids
+                    and market_id not in selected_markets
+                ):
+                    selected_markets.append(market_id)
+            self.settings.market_status_markets = selected_markets
         self.settings.market_status_enabled = market_status_enabled
         self._apply_market_status_settings()
         self._save_settings()
@@ -1735,7 +1731,7 @@ class GoldPulseController(
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.calendar_last_check or '未记录'}；自动检查错误={self.settings.calendar_last_error or '无'}；旧覆盖已忽略={status.get('stale_user_override', False)}；错误={status['error'] or '无'}",
             f"全球市场日历：自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.market_calendar_last_check or '未记录'}；错误={self.settings.market_calendar_last_error or '无'}；ETag 缓存={len(self.settings.market_calendar_etags)}",
-            f"市场开闭市面板：显示={self.settings.market_status_enabled}；已选市场={', '.join(self.settings.market_status_markets) or '无'}；仅覆盖已接入市场 SGE/COMEX/OSE/MCX；数据至 2027；时间为北京时间",
+            f"市场开闭市状态条（主卡片内）：显示={self.settings.market_status_enabled}；已选市场={', '.join(self.settings.market_status_markets) or '无'}；仅覆盖已接入市场 SGE/COMEX/OSE/MCX；数据至 2027；时间为北京时间",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
             f"溢价样本：当前可用={sample_count}；中位数={('%.3f' % _premium) if _premium is not None else '待校准'}；稳健离散度={('%.3f' % dispersion) if dispersion is not None else '无'}",
             f"历史回补：状态={self._backfill_state}；来源={self._history_provider or '未记录'}；内存点={len(self._reference_points)}；缓存点={len(self._cached_history)}",
@@ -1801,24 +1797,13 @@ class GoldPulseController(
     # ------------------------------------------------------------------
     # 显隐与退出
     # ------------------------------------------------------------------
-    def _sync_market_status_panel(self) -> None:
-        panel = getattr(self, "market_panel", None)
-        if panel is None:
-            return
-        if self.settings.market_status_enabled and self.window.isVisible():
-            panel.show()
-            panel.reposition_to_parent()
-            panel.raise_()
-        else:
-            panel.hide()
-
     def _apply_market_status_settings(self) -> None:
-        panel = getattr(self, "market_panel", None)
-        if panel is None:
-            return
-        panel.set_markets(self.settings.market_status_markets)
-        panel.set_always_on_top(bool(self.settings.always_on_top))
-        self._sync_market_status_panel()
+        self.window.set_market_strip_enabled(
+            bool(self.settings.market_status_enabled)
+        )
+        self.window.card.market_strip.set_markets(
+            self.settings.market_status_markets
+        )
 
     def show_window(self) -> None:
         self.window.ensure_on_screen()
@@ -1829,12 +1814,10 @@ class GoldPulseController(
         self._reconcile_mode(force_normal=False)
         self._sync_pulse()
         self._sync_menu_checks()
-        self._sync_market_status_panel()
 
     def hide_window(self) -> None:
         self._save_position()
         self.window.hide()
-        self.market_panel.hide()
         # 没有启用中的到价提醒时暂停轮询省资源；有提醒时继续后台检测（并保持 10 秒刷新）。
         self.feed.set_paused(not self._has_armed_alerts())
         self._apply_refresh_pacing(force=True)
@@ -1892,8 +1875,6 @@ class GoldPulseController(
                 self._calendar_auto_timer.stop()
             if getattr(self, "_market_calendar_auto_timer", None) is not None:
                 self._market_calendar_auto_timer.stop()
-            if getattr(self, "market_panel", None) is not None:
-                self.market_panel.shutdown()
             if self._hotkey_manager is not None:
                 self._hotkey_manager.stop()
                 self._hotkey_manager = None

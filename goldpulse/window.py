@@ -13,8 +13,6 @@ from PySide6.QtWidgets import QWidget
 from . import MAX_UI_SCALE, MIN_UI_SCALE
 from .settings import DISPLAY_MODE_MINIMAL, Settings
 from .widgets import (
-    CARD_H,
-    CARD_W,
     SHADOW_MARGIN,
     Card,
     ResizeGrip,
@@ -157,6 +155,8 @@ class OverlayWindow(QWidget):
         self.setWindowFlags(self._window_flags(settings.always_on_top))
 
         self.card = Card(settings.refresh_seconds, self)
+        self.card.set_market_strip_enabled(bool(settings.market_status_enabled))
+        self.card.market_strip.set_markets(settings.market_status_markets)
         self.card.set_alpha(
             settings.minimal_alpha if self._ghost else settings.background_alpha
         )
@@ -316,6 +316,13 @@ class OverlayWindow(QWidget):
         if self._locked and self._resizing:
             self._resizing = False
         self.grip.setVisible(not self._locked)
+
+    def set_market_strip_enabled(self, enabled: bool) -> None:
+        edges = self._anchored_edges()
+        self.card.set_market_strip_enabled(bool(enabled))
+        self._apply_ui_scale(self._ui_scale)
+        self._restore_edge_anchors(edges)
+        self.update()
 
     def set_click_through(self, enabled: bool) -> None:
         """让鼠标事件穿过悬浮窗；优先用 Win32 扩展样式，避免重建窗口。"""
@@ -562,7 +569,12 @@ class OverlayWindow(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.scale(self._ui_scale, self._ui_scale)
         p.setPen(Qt.PenStyle.NoPen)
-        card_rect = QRectF(SHADOW_MARGIN, SHADOW_MARGIN, CARD_W, CARD_H)
+        card_rect = QRectF(
+            SHADOW_MARGIN,
+            SHADOW_MARGIN,
+            self.card.width() / self._ui_scale,
+            self.card.height() / self._ui_scale,
+        )
         layers = 18
         for i in range(layers, 0, -1):
             spread = i * 0.42
