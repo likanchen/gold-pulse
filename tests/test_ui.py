@@ -1757,6 +1757,101 @@ class UiTests(unittest.TestCase):
         self.assertEqual(dialog.values()["proxy_url"], "http://127.0.0.1:7890")
         self.assertTrue(dialog.proxy_test_btn.isEnabled())
 
+    def test_market_status_panel_selection_and_coverage_label(self):
+        from goldpulse.global_markets import market_status
+        from goldpulse.market_status_ui import MarketStatusPanel
+
+        sge = market_status(
+            "sge", datetime(2026, 1, 5, 10, 0, tzinfo=BEIJING_TZ)
+        )
+        comex = market_status(
+            "comex", datetime(2026, 1, 3, 15, 0, tzinfo=BEIJING_TZ)
+        )
+        self.assertEqual(sge.status, "open")
+        self.assertEqual(comex.status, "closed")
+        with patch(
+            "goldpulse.market_status_ui.market_statuses",
+            return_value=[sge, comex],
+        ):
+            panel = MarketStatusPanel(
+                None, ["comex", "sge"], always_on_top=False
+            )
+            self.addCleanup(panel.shutdown)
+            self.assertEqual(panel.selected_markets(), ["sge", "comex"])
+            self.assertIn("仅覆盖已接入市场", panel.subtitle_label.text())
+            self.assertIn("SGE / COMEX / OSE / MCX", panel.subtitle_label.text())
+            self.assertIn("北京时间", panel.timezone_label.text())
+            self.assertIn("2026–2027", panel.coverage_label.text())
+            self.assertFalse(panel._rows["sge"].isHidden())
+            self.assertTrue(panel._rows["ose"].isHidden())
+            panel.refresh()
+            self.assertEqual(panel.status_labels["sge"].text(), "开市")
+            self.assertEqual(panel.status_labels["comex"].text(), "休市")
+            self.assertTrue(panel.detail_labels["sge"].text().startswith("至 "))
+            self.assertTrue(
+                panel.detail_labels["comex"].text().startswith("下次 ")
+            )
+            panel.set_markets([])
+            self.assertTrue(panel._rows["sge"].isHidden())
+            self.assertFalse(panel.placeholder_label.isHidden())
+            self.assertIn("未选择市场", panel.placeholder_label.text())
+
+    def test_settings_dialog_market_status_controls(self):
+        from goldpulse.dialogs import SettingsDialog as RealSettingsDialog
+
+        dialog = RealSettingsDialog(
+            None, Settings(market_status_enabled=True, market_status_markets=["comex", "ose"])
+        )
+        self.assertTrue(dialog.market_status_check.isChecked())
+        self.assertTrue(dialog.market_checks["comex"].isChecked())
+        self.assertTrue(dialog.market_checks["ose"].isChecked())
+        self.assertFalse(dialog.market_checks["sge"].isChecked())
+        dialog.market_checks["mcx"].setChecked(True)
+        dialog.market_checks["comex"].setChecked(False)
+        values = dialog.values()
+        self.assertTrue(values["market_status_enabled"])
+        self.assertEqual(values["market_status_markets"], ["ose", "mcx"])
+        dialog.market_status_check.setChecked(False)
+        self.assertFalse(dialog.market_checks["ose"].isEnabled())
+        self.assertFalse(dialog.values()["market_status_enabled"])
+
+    def test_settings_center_applies_market_status_selection(self):
+        ctrl = self.controller
+        values = {
+            "display_mode": ctrl.settings.display_mode,
+            "background_alpha": ctrl.settings.background_alpha,
+            "minimal_alpha": ctrl.settings.minimal_alpha,
+            "refresh_seconds": ctrl.settings.refresh_seconds,
+            "always_on_top": ctrl.settings.always_on_top,
+            "autostart": ctrl.settings.autostart,
+            "offhours_reference": ctrl.settings.offhours_reference,
+            "auto_check_updates": ctrl.settings.auto_check_updates,
+            "proxy_url": ctrl.settings.proxy_url,
+            "market_status_enabled": False,
+            "market_status_markets": ["sge", "ose", "bogus", "sge"],
+        }
+        FakeSettingsDialog.values_to_return = values
+        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
+            ctrl._on_settings_center_triggered()
+        self.assertFalse(ctrl.settings.market_status_enabled)
+        self.assertEqual(ctrl.settings.market_status_markets, ["sge", "ose"])
+        self.assertFalse(ctrl.market_panel.isVisible())
+        values["market_status_enabled"] = True
+        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
+            ctrl._on_settings_center_triggered()
+        self.assertTrue(ctrl.settings.market_status_enabled)
+        self.assertTrue(ctrl.market_panel.isVisible())
+        self.assertEqual(ctrl.market_panel.selected_markets(), ["sge", "ose"])
+
+    def test_market_status_panel_follows_window_visibility(self):
+        ctrl = self.controller
+        self.assertTrue(ctrl.settings.market_status_enabled)
+        self.assertTrue(ctrl.market_panel.isVisible())
+        ctrl.hide_window()
+        self.assertFalse(ctrl.market_panel.isVisible())
+        ctrl.show_window()
+        self.assertTrue(ctrl.market_panel.isVisible())
+
     def test_alert_snooze_blocks_trigger_until_cleared(self):
         ctrl = self.controller
         with patch("goldpulse.app.classify_market_state", return_value="trading"):

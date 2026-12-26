@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +29,8 @@ from PySide6.QtWidgets import (
 from .reference import REFERENCE_PRODUCTS, ReferenceProduct
 from .history_chart import HistoryTrendChart
 from .netcheck import probe_proxy
+from .global_markets import list_markets
+from .market_status_ui import MARKET_SHORT_NAMES
 from .settings import ALLOWED_INTERVALS, Settings
 from .updater import UpdateInfo
 
@@ -406,6 +409,38 @@ class SettingsDialog(QDialog):
         self.offhours_check.setChecked(bool(settings.offhours_reference))
         form.addRow("参考估算", self.offhours_check)
 
+        self.market_status_check = QCheckBox("显示全球市场开闭市")
+        self.market_status_check.setChecked(bool(settings.market_status_enabled))
+        self.market_status_check.setToolTip(
+            "只显示已接入的 SGE、COMEX、OSE、MCX；超出数据覆盖范围会显示未覆盖。"
+        )
+        form.addRow("市场开闭市", self.market_status_check)
+
+        self.market_checks: dict[str, QCheckBox] = {}
+        market_container = QWidget()
+        market_layout = QGridLayout(market_container)
+        market_layout.setContentsMargins(0, 0, 0, 0)
+        market_layout.setHorizontalSpacing(14)
+        market_layout.setVerticalSpacing(4)
+        selected_markets = set(settings.market_status_markets)
+        for index, info in enumerate(list_markets()):
+            market_id = str(info.get("id") or "")
+            if not market_id:
+                continue
+            checkbox = QCheckBox(
+                MARKET_SHORT_NAMES.get(market_id, str(info.get("name") or market_id))
+            )
+            checkbox.setChecked(market_id in selected_markets)
+            self.market_checks[market_id] = checkbox
+            market_layout.addWidget(checkbox, index // 2, index % 2)
+        form.addRow("显示市场", market_container)
+        self.market_status_check.toggled.connect(
+            self._sync_market_checkboxes_enabled
+        )
+        self._sync_market_checkboxes_enabled(
+            self.market_status_check.isChecked()
+        )
+
         self.auto_update_check = QCheckBox("启动时自动检查更新")
         self.auto_update_check.setChecked(bool(settings.auto_check_updates))
         form.addRow("自动更新", self.auto_update_check)
@@ -430,6 +465,13 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setStyleSheet("color: #98A39E;")
         layout.addWidget(note)
+        market_note = QLabel(
+            "全球市场开闭市仅覆盖已接入的 SGE、COMEX、OSE、MCX，"
+            "数据目前覆盖 2026–2027 年；北京时间显示，未接入市场不会出现。"
+        )
+        market_note.setWordWrap(True)
+        market_note.setStyleSheet("color: #98A39E;")
+        layout.addWidget(market_note)
         self.proxy_test_result: tuple[bool, str] | None = None
         self.proxy_result_label = QLabel("")
         self.proxy_result_label.setWordWrap(True)
@@ -456,8 +498,18 @@ class SettingsDialog(QDialog):
             "autostart": self.autostart_check.isChecked(),
             "offhours_reference": self.offhours_check.isChecked(),
             "auto_check_updates": self.auto_update_check.isChecked(),
+            "market_status_enabled": self.market_status_check.isChecked(),
+            "market_status_markets": [
+                market_id
+                for market_id, checkbox in self.market_checks.items()
+                if checkbox.isChecked()
+            ],
             "proxy_url": self.proxy_edit.text().strip(),
         }
+
+    def _sync_market_checkboxes_enabled(self, checked: bool) -> None:
+        for checkbox in self.market_checks.values():
+            checkbox.setEnabled(bool(checked))
 
     def _on_proxy_test_clicked(self) -> None:
         self.proxy_test_btn.setEnabled(False)

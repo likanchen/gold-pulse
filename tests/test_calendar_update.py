@@ -194,6 +194,20 @@ class CalendarUpdatePureTests(unittest.TestCase):
         self.assertEqual(market_parsed.market_calendar_last_error, "partial")
         self.assertEqual(market_parsed.market_calendar_failure_count, 20)
         self.assertEqual(market_parsed.market_calendar_retry_at, 42.0)
+        self.assertTrue(Settings().market_status_enabled)
+        self.assertEqual(
+            Settings().market_status_markets, ["sge", "comex", "ose", "mcx"]
+        )
+        status_settings = Settings.from_dict(
+            {
+                "market_status_enabled": False,
+                "market_status_markets": ["mcx", "bogus/id", "sge", "mcx"],
+            }
+        )
+        self.assertFalse(status_settings.market_status_enabled)
+        self.assertEqual(status_settings.market_status_markets, ["mcx", "sge"])
+        empty_status = Settings.from_dict({"market_status_markets": []})
+        self.assertEqual(empty_status.market_status_markets, [])
 
 
 if __name__ == "__main__":

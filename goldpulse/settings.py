@@ -66,6 +66,10 @@ class Settings:
     market_calendar_last_error: str = ""
     market_calendar_failure_count: int = 0
     market_calendar_retry_at: float = 0.0
+    market_status_enabled: bool = True
+    market_status_markets: list[str] = field(
+        default_factory=lambda: ["sge", "comex", "ose", "mcx"]
+    )
     alert_upper: float | None = None
     alert_lower: float | None = None
     alert_percent: float | None = None
@@ -135,6 +139,7 @@ class Settings:
             "long_holiday_recent",
             "auto_check_updates",
             "auto_update_calendar",
+            "market_status_enabled",
             "alert_repeat",
             "alert_muted",
             "alert_paused",
@@ -212,6 +217,17 @@ class Settings:
         market_last_error = data.get("market_calendar_last_error")
         if isinstance(market_last_error, str):
             out.market_calendar_last_error = market_last_error.strip()[:200]
+        market_status_markets = data.get("market_status_markets")
+        if isinstance(market_status_markets, list):
+            cleaned_markets: list[str] = []
+            for value in market_status_markets:
+                if (
+                    isinstance(value, str)
+                    and re.fullmatch(r"[a-z0-9_]{1,32}", value)
+                    and value not in cleaned_markets
+                ):
+                    cleaned_markets.append(value)
+            out.market_status_markets = cleaned_markets[:16]
         failures = data.get("update_failure_count", 0)
         if isinstance(failures, int) and not isinstance(failures, bool):
             out.update_failure_count = min(20, max(0, failures))

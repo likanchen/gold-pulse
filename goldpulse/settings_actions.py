@@ -51,6 +51,8 @@ _FIELD_LABELS = {
     "market_calendar_last_error": "全球市场日历检查错误",
     "market_calendar_failure_count": "全球市场日历失败计数",
     "market_calendar_retry_at": "全球市场日历退避时间",
+    "market_status_enabled": "显示全球市场开闭市",
+    "market_status_markets": "开闭市显示的市场",
     "update_skipped_version": "跳过版本",
     "update_etag": "OTA ETag 缓存",
     "update_last_check": "上次检查更新",
