@@ -208,6 +208,24 @@ class CalendarUpdatePureTests(unittest.TestCase):
         self.assertEqual(status_settings.market_status_markets, ["mcx", "sge"])
         empty_status = Settings.from_dict({"market_status_markets": []})
         self.assertEqual(empty_status.market_status_markets, [])
+        alert_settings = Settings.from_dict(
+            {
+                "market_status_show_full": False,
+                "market_status_show_minimal": False,
+                "market_alerts_enabled": True,
+                "market_alert_lead_minutes": 14,
+                "market_alert_events": ["open", "bogus", "before_close", "open"],
+                "market_alert_sent": {"dgcx|open|open|x": "2026-12-28T00:00:00+00:00"},
+            }
+        )
+        self.assertFalse(alert_settings.market_status_show_full)
+        self.assertFalse(alert_settings.market_status_show_minimal)
+        self.assertTrue(alert_settings.market_alerts_enabled)
+        self.assertEqual(alert_settings.market_alert_lead_minutes, 15)
+        self.assertEqual(
+            alert_settings.market_alert_events, ["open", "before_close"]
+        )
+        self.assertIn("dgcx|open|open|x", alert_settings.market_alert_sent)
 
 
 if __name__ == "__main__":

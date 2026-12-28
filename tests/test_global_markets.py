@@ -4,7 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +19,9 @@ from goldpulse.global_markets import (  # noqa: E402
     configure_market_override_dir,
     is_market_open,
     list_markets,
+    market_coverage_status,
+    market_coverage_warnings,
+    market_events,
     market_info,
     market_status,
     market_statuses,
@@ -51,14 +54,27 @@ class GlobalMarketTests(unittest.TestCase):
 
     def test_all_markets_validate_and_expose_metadata(self):
         ids = validate_market_calendars()
-        self.assertEqual(ids, ["comex", "mcx", "ose", "sge"])
+        self.assertEqual(
+            ids, ["comex", "dgcx", "hkgx", "lbma", "mcx", "ose", "sge"]
+        )
         markets = list_markets()
-        self.assertEqual([item["id"] for item in markets], ["sge", "comex", "ose", "mcx"])
+        self.assertEqual(
+            [item["id"] for item in markets],
+            ["sge", "lbma", "comex", "ose", "mcx", "dgcx", "hkgx"],
+        )
         for item in markets:
-            self.assertEqual(item["coverage"], ["2026-01-01", "2027-12-31"])
+            expected_end = (
+                "2026-12-31" if item["id"] == "hkgx" else "2027-12-31"
+            )
+            self.assertEqual(
+                item["coverage"], ["2026-01-01", expected_end]
+            )
             self.assertTrue(item["source"])
             self.assertGreater(item["exception_count"], 0)
         self.assertEqual(market_info("sge")["timezone"], "Asia/Shanghai")
+        self.assertEqual(market_info("lbma")["kind"], "benchmark")
+        self.assertEqual(len(market_info("lbma")["auction_times"]), 2)
+        self.assertEqual(market_info("dgcx")["schedule_versions"], ["2026-11-05"])
 
     def test_sge_sessions_holidays_and_no_night(self):
         self.assertTrue(is_market_open("sge", local(2026, 1, 5, 10, 0, BEIJING)))
@@ -181,16 +197,155 @@ class GlobalMarketTests(unittest.TestCase):
         self.assertTrue(is_market_open("mcx", local(2026, 1, 1, 10, 0, IST)))
         self.assertFalse(is_market_open("mcx", local(2026, 1, 1, 18, 0, IST)))
 
-    def test_outside_coverage_is_unknown_and_market_statuses_sorted(self):
+    def test_outside_coverage_is_expired_or_unknown_and_statuses_sorted(self):
         status = market_status(
             "comex", datetime(2028, 1, 3, 15, 0, tzinfo=UTC)
         )
         self.assertFalse(status.covered)
-        self.assertEqual(status.status, "unknown")
+        self.assertEqual(status.status, "expired")
         self.assertFalse(status.is_open)
+        before = market_status(
+            "comex", datetime(2025, 12, 31, 15, 0, tzinfo=UTC)
+        )
+        self.assertFalse(before.covered)
+        self.assertEqual(before.status, "unknown")
         statuses = market_statuses(datetime(2026, 1, 5, 10, 0, tzinfo=BEIJING))
-        self.assertEqual([item.market_id for item in statuses], ["sge", "comex", "ose", "mcx"])
+        self.assertEqual(
+            [item.market_id for item in statuses],
+            ["sge", "lbma", "comex", "ose", "mcx", "dgcx", "hkgx"],
+        )
         self.assertTrue(all(isinstance(item.to_dict(), dict) for item in statuses))
+
+    def test_lbma_auction_calendar_and_benchmark_status(self):
+        self.assertEqual(
+            market_status("lbma", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)).status,
+            "closed",
+        )
+        status = market_status(
+            "lbma", datetime(2026, 1, 5, 10, 30, tzinfo=UTC)
+        )
+        self.assertEqual(status.status, "benchmark")
+        self.assertFalse(status.is_open)
+        self.assertEqual(
+            status.next_change, datetime(2026, 1, 5, 15, 0, tzinfo=UTC)
+        )
+        summer = market_status(
+            "lbma", datetime(2026, 7, 6, 9, 30, tzinfo=UTC)
+        )
+        self.assertEqual(summer.status, "benchmark")
+        self.assertEqual(
+            summer.next_change, datetime(2026, 7, 6, 14, 0, tzinfo=UTC)
+        )
+        # 2026-12-24/31 仅上午定价；12-28 Boxing Day 补休
+        christmas_eve = market_status(
+            "lbma", datetime(2026, 12, 24, 16, 0, tzinfo=UTC)
+        )
+        self.assertEqual(christmas_eve.status, "benchmark")
+        self.assertEqual(
+            christmas_eve.next_change, datetime(2026, 12, 29, 10, 30, tzinfo=UTC)
+        )
+        self.assertEqual(
+            market_status("lbma", datetime(2027, 1, 1, 12, 0, tzinfo=UTC)).status,
+            "closed",
+        )
+        self.assertEqual(
+            market_status("lbma", datetime(2027, 12, 27, 12, 0, tzinfo=UTC)).status,
+            "closed",
+        )
+
+    def test_dgcx_schedule_version_and_holidays(self):
+        self.assertFalse(
+            is_market_open("dgcx", local(2026, 3, 2, 5, 0, timezone(timedelta(hours=4))))
+        )
+        self.assertTrue(
+            is_market_open("dgcx", local(2026, 3, 2, 7, 0, timezone(timedelta(hours=4))))
+        )
+        self.assertFalse(
+            is_market_open(
+                "dgcx", local(2026, 11, 4, 4, 30, timezone(timedelta(hours=4)))
+            )
+        )
+        self.assertTrue(
+            is_market_open(
+                "dgcx", local(2026, 11, 5, 4, 30, timezone(timedelta(hours=4)))
+            )
+        )
+        self.assertFalse(
+            is_market_open("dgcx", local(2026, 12, 25, 10, 0, timezone(timedelta(hours=4))))
+        )
+        self.assertFalse(
+            is_market_open("dgcx", local(2027, 3, 26, 10, 0, timezone(timedelta(hours=4))))
+        )
+
+    def test_hkgx_23_hour_sessions_early_closes_and_coverage(self):
+        self.assertTrue(
+            is_market_open("hkgx", local(2026, 1, 5, 7, 0, BEIJING))
+        )
+        self.assertFalse(
+            is_market_open("hkgx", local(2026, 1, 5, 6, 59, BEIJING))
+        )
+        self.assertTrue(
+            is_market_open("hkgx", local(2026, 3, 9, 6, 0, BEIJING))
+        )
+        # 周五夜盘延续到周六早晨（标准时 06:00 收盘）
+        self.assertTrue(
+            is_market_open("hkgx", local(2026, 1, 10, 5, 59, BEIJING))
+        )
+        self.assertFalse(
+            is_market_open("hkgx", local(2026, 1, 10, 6, 0, BEIJING))
+        )
+        # 2026-01-19 MLK 提前收盘，次日凌晨 03:30 止
+        self.assertTrue(
+            is_market_open("hkgx", local(2026, 1, 20, 3, 29, BEIJING))
+        )
+        self.assertFalse(
+            is_market_open("hkgx", local(2026, 1, 20, 3, 30, BEIJING))
+        )
+        self.assertFalse(
+            is_market_open("hkgx", local(2026, 12, 25, 10, 0, BEIJING))
+        )
+        self.assertEqual(
+            market_status("hkgx", local(2027, 1, 4, 10, 0, BEIJING)).status,
+            "expired",
+        )
+
+    def test_market_events_and_coverage_warnings(self):
+        start = datetime(2026, 3, 2, 0, 0, tzinfo=UTC)
+        events = market_events(
+            "dgcx", start, start + timedelta(days=1)
+        )
+        self.assertEqual(
+            [(event.event_type, event.time_utc) for event in events],
+            [
+                ("open", datetime(2026, 3, 2, 3, 0, tzinfo=UTC)),
+                ("close", datetime(2026, 3, 2, 19, 55, tzinfo=UTC)),
+            ],
+        )
+        self.assertEqual(market_events("lbma", start, start + timedelta(days=1)), [])
+        self.assertEqual(
+            market_coverage_status("hkgx", date(2026, 11, 1))["level"], "90d"
+        )
+        self.assertEqual(
+            market_coverage_status("hkgx", date(2026, 12, 1))["level"], "30d"
+        )
+        self.assertEqual(
+            market_coverage_status("hkgx", date(2027, 1, 1))["level"], "expired"
+        )
+        warnings = market_coverage_warnings(
+            date(2026, 12, 1), ["hkgx", "comex"]
+        )
+        self.assertEqual([item["id"] for item in warnings], ["hkgx"])
+
+    def test_stable_markets_cover_a_full_year_from_2026_12_28(self):
+        for market_id in ("sge", "lbma", "comex", "ose", "mcx", "dgcx"):
+            status = market_coverage_status(market_id, date(2026, 12, 28))
+            self.assertGreaterEqual(
+                status["days_left"], 365, msg=market_id
+            )
+        # HKGX 2027 notices are not published yet; this is intentionally partial.
+        self.assertEqual(
+            market_coverage_status("hkgx", date(2026, 12, 28))["level"], "30d"
+        )
 
     def test_invalid_market_file_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -37,6 +37,14 @@ class _SessionTemplate:
     open_minutes: int
     close_minutes: int
     close_us_dst_minutes: int | None = None
+    open_us_dst_minutes: int | None = None
+
+
+@dataclass(frozen=True)
+class _AuctionTemplate:
+    auction_id: str
+    label: str
+    minute: int
 
 
 @dataclass
@@ -59,6 +67,9 @@ class _Market:
     display_order: int
     weekly: dict[int, list[_SessionTemplate]]
     exceptions: dict[date, dict[str, Any]]
+    weekly_versions: tuple[tuple[date, dict[int, list[_SessionTemplate]]], ...] = ()
+    auction_times: tuple[_AuctionTemplate, ...] = ()
+    auction_weekdays: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -68,6 +79,26 @@ class _SessionWindow:
     start_utc: datetime
     end_utc: datetime
     source_date: date
+
+
+@dataclass(frozen=True)
+class MarketEvent:
+    market_id: str
+    market_name: str
+    event_type: str
+    time_utc: datetime
+    session_id: str
+    session_label: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "market_id": self.market_id,
+            "market_name": self.market_name,
+            "event_type": self.event_type,
+            "time": self.time_utc.isoformat(),
+            "session_id": self.session_id,
+            "session_label": self.session_label,
+        }
 
 
 @dataclass(frozen=True)
@@ -89,6 +120,7 @@ class MarketStatus:
     coverage_start: date | None = None
     coverage_end: date | None = None
     source: str = ""
+    updated_at: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -113,6 +145,7 @@ class MarketStatus:
             "coverage_start": self.coverage_start.isoformat() if self.coverage_start else None,
             "coverage_end": self.coverage_end.isoformat() if self.coverage_end else None,
             "source": self.source,
+            "updated_at": self.updated_at,
         }
 
 
@@ -210,6 +243,10 @@ def _parse_session(raw: Any, context: str) -> _SessionTemplate:
         if close_dst_raw is not None
         else None
     )
+    open_dst_raw = raw.get("open_us_dst")
+    open_us_dst = (
+        _parse_hhmm(open_dst_raw) if open_dst_raw is not None else None
+    )
     label = raw.get("label", session_id)
     if not isinstance(label, str) or not label.strip():
         raise MarketCalendarError(f"{context} 的 label 无效")
@@ -219,6 +256,7 @@ def _parse_session(raw: Any, context: str) -> _SessionTemplate:
         open_minutes=open_minutes,
         close_minutes=close_minutes,
         close_us_dst_minutes=close_us_dst,
+        open_us_dst_minutes=open_us_dst,
     )
 
 
@@ -235,8 +273,27 @@ def _us_dst_active_date(day: date) -> bool:
     return start <= day < end
 
 
+def _last_weekday(year: int, month: int, weekday: int) -> date:
+    if month == 12:
+        last = date(year + 1, 1, 1) - timedelta(days=1)
+    else:
+        last = date(year, month + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _eu_dst_bounds(year: int) -> tuple[date, date]:
+    return _last_weekday(year, 3, 6), _last_weekday(year, 10, 6)
+
+
+def _eu_dst_active_date(day: date) -> bool:
+    start, end = _eu_dst_bounds(day.year)
+    return start <= day < end
+
+
 def _local_offset_minutes(market: _Market, local_dt: datetime) -> int:
     if market.tz_rule == "us" and _us_dst_active_date(local_dt.date()):
+        return market.dst_offset_minutes
+    if market.tz_rule == "eu" and _eu_dst_active_date(local_dt.date()):
         return market.dst_offset_minutes
     return market.standard_offset_minutes
 
@@ -258,6 +315,16 @@ def _utc_to_local(market: _Market, utc_dt: datetime) -> datetime:
             minutes=market.dst_offset_minutes
         )
         end_utc = end_utc.replace(tzinfo=timezone.utc)
+        if start_utc <= utc_dt < end_utc:
+            offset = market.dst_offset_minutes
+    elif market.tz_rule == "eu":
+        start_date, end_date = _eu_dst_bounds(utc_dt.year)
+        start_utc = datetime.combine(start_date, time(1, 0)).replace(
+            tzinfo=timezone.utc
+        )
+        end_utc = datetime.combine(end_date, time(1, 0)).replace(
+            tzinfo=timezone.utc
+        )
         if start_utc <= utc_dt < end_utc:
             offset = market.dst_offset_minutes
     return utc_dt.replace(tzinfo=None) + timedelta(minutes=offset)
@@ -351,6 +418,42 @@ def _require_text(raw: dict[str, Any], key: str, context: str) -> str:
     return value.strip()
 
 
+def _parse_weekly_template(
+    raw_weekly: Any, context: str
+) -> dict[int, list[_SessionTemplate]]:
+    if not isinstance(raw_weekly, dict):
+        raise MarketCalendarError(f"{context} 必须为对象")
+    weekly: dict[int, list[_SessionTemplate]] = {}
+    for index, key in enumerate(WEEKDAY_KEYS):
+        sessions: list[_SessionTemplate] = []
+        raw_sessions = raw_weekly.get(key, [])
+        if not isinstance(raw_sessions, list):
+            raise MarketCalendarError(f"{context}.{key} 必须为数组")
+        for session_index, raw_session in enumerate(raw_sessions):
+            session = _parse_session(
+                raw_session, f"{context}.{key}[{session_index}]"
+            )
+            if any(existing.session_id == session.session_id for existing in sessions):
+                raise MarketCalendarError(f"{context}: {key} 会话 id 重复")
+            sessions.append(session)
+        weekly[index] = sessions
+    return weekly
+
+
+def _templates_for_date(
+    weekly: dict[int, list[_SessionTemplate]],
+    versions: tuple[tuple[date, dict[int, list[_SessionTemplate]]], ...],
+    day: date,
+) -> list[_SessionTemplate]:
+    templates = weekly
+    for effective_from, version in versions:
+        if effective_from <= day:
+            templates = version
+        else:
+            break
+    return templates.get(day.weekday(), [])
+
+
 def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
     context = market_id
     if raw.get("schema") != SCHEMA_VERSION:
@@ -368,7 +471,7 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
         raise MarketCalendarError(f"{context}: 缺少 timezone 对象")
     timezone_name = _require_text(timezone_payload, "name", f"{context}.timezone")
     tz_rule = timezone_payload.get("rule", "fixed")
-    if tz_rule not in ("fixed", "us"):
+    if tz_rule not in ("fixed", "us", "eu"):
         raise MarketCalendarError(f"{context}: 不支持的时区规则 {tz_rule!r}")
     standard_offset = timezone_payload.get("standard_offset_minutes")
     dst_offset = timezone_payload.get("dst_offset_minutes", standard_offset)
@@ -379,8 +482,8 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
         or isinstance(dst_offset, bool)
     ):
         raise MarketCalendarError(f"{context}: 时区偏移必须为整数分钟")
-    if tz_rule == "us" and dst_offset <= standard_offset:
-        raise MarketCalendarError(f"{context}: US 夏令时偏移必须大于标准时间偏移")
+    if tz_rule in ("us", "eu") and dst_offset <= standard_offset:
+        raise MarketCalendarError(f"{context}: 夏令时偏移必须大于标准时间偏移")
     coverage = raw.get("coverage")
     if not isinstance(coverage, list) or len(coverage) != 2:
         raise MarketCalendarError(f"{context}: coverage 必须为两个日期")
@@ -389,25 +492,89 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
     if coverage_start > coverage_end:
         raise MarketCalendarError(f"{context}: coverage 起止日期颠倒")
     kind = raw.get("kind", "exchange")
-    if kind != "exchange":
-        raise MarketCalendarError(f"{context}: 初始数据层仅支持 exchange 市场")
-    raw_weekly = raw.get("weekly")
-    if not isinstance(raw_weekly, dict):
-        raise MarketCalendarError(f"{context}: 缺少 weekly")
-    weekly: dict[int, list[_SessionTemplate]] = {}
-    for index, key in enumerate(WEEKDAY_KEYS):
-        sessions: list[_SessionTemplate] = []
-        raw_sessions = raw_weekly.get(key, [])
-        if not isinstance(raw_sessions, list):
-            raise MarketCalendarError(f"{context}.weekly.{key} 必须为数组")
-        for session_index, raw_session in enumerate(raw_sessions):
-            session = _parse_session(
-                raw_session, f"{context}.weekly.{key}[{session_index}]"
+    if kind not in ("exchange", "benchmark"):
+        raise MarketCalendarError(f"{context}: 不支持的市场类型 {kind!r}")
+    weekly: dict[int, list[_SessionTemplate]] = {
+        index: [] for index in range(7)
+    }
+    weekly_versions: tuple[
+        tuple[date, dict[int, list[_SessionTemplate]]], ...
+    ] = ()
+    auction_times: tuple[_AuctionTemplate, ...] = ()
+    auction_weekdays: frozenset[int] = frozenset()
+    if kind == "benchmark":
+        raw_auctions = raw.get("auction_times")
+        if not isinstance(raw_auctions, list) or not raw_auctions:
+            raise MarketCalendarError(f"{context}: benchmark 缺少 auction_times")
+        parsed_auctions: list[_AuctionTemplate] = []
+        for index, item in enumerate(raw_auctions):
+            if not isinstance(item, dict):
+                raise MarketCalendarError(
+                    f"{context}.auction_times[{index}] 必须为对象"
+                )
+            auction_id = item.get("id")
+            if not isinstance(auction_id, str) or not auction_id.strip():
+                raise MarketCalendarError(
+                    f"{context}.auction_times[{index}] 缺少 id"
+                )
+            label = item.get("label", auction_id)
+            if not isinstance(label, str) or not label.strip():
+                raise MarketCalendarError(
+                    f"{context}.auction_times[{index}] label 无效"
+                )
+            minute = _parse_hhmm(item.get("time"))
+            if any(a.auction_id == auction_id.strip() for a in parsed_auctions):
+                raise MarketCalendarError(f"{context}: auction id 重复")
+            parsed_auctions.append(
+                _AuctionTemplate(auction_id.strip(), label.strip(), minute)
             )
-            if any(existing.session_id == session.session_id for existing in sessions):
-                raise MarketCalendarError(f"{context}: {key} 会话 id 重复")
-            sessions.append(session)
-        weekly[index] = sessions
+        auction_times = tuple(parsed_auctions)
+        raw_days = raw.get("auction_days", ["mon", "tue", "wed", "thu", "fri"])
+        if (
+            not isinstance(raw_days, list)
+            or not raw_days
+            or any(day not in WEEKDAY_KEYS for day in raw_days)
+        ):
+            raise MarketCalendarError(f"{context}: auction_days 无效")
+        auction_weekdays = frozenset(WEEKDAY_KEYS.index(day) for day in raw_days)
+    else:
+        raw_weekly = raw.get("weekly")
+        if not isinstance(raw_weekly, dict):
+            raise MarketCalendarError(f"{context}: 缺少 weekly")
+        weekly = _parse_weekly_template(raw_weekly, f"{context}.weekly")
+        raw_versions = raw.get("schedule_versions", [])
+        if not isinstance(raw_versions, list):
+            raise MarketCalendarError(f"{context}: schedule_versions 必须为数组")
+        parsed_versions: list[
+            tuple[date, dict[int, list[_SessionTemplate]]]
+        ] = []
+        for index, item in enumerate(raw_versions):
+            if not isinstance(item, dict):
+                raise MarketCalendarError(
+                    f"{context}.schedule_versions[{index}] 必须为对象"
+                )
+            effective_from = _parse_date(
+                item.get("effective_from"),
+                f"{context}.schedule_versions[{index}].effective_from",
+            )
+            if not (coverage_start <= effective_from <= coverage_end):
+                raise MarketCalendarError(
+                    f"{context}: schedule_versions 生效日期超出 coverage"
+                )
+            if any(existing == effective_from for existing, _ in parsed_versions):
+                raise MarketCalendarError(
+                    f"{context}: schedule_versions 生效日期重复"
+                )
+            parsed_versions.append(
+                (
+                    effective_from,
+                    _parse_weekly_template(
+                        item.get("weekly"),
+                        f"{context}.schedule_versions[{index}].weekly",
+                    ),
+                )
+            )
+        weekly_versions = tuple(sorted(parsed_versions, key=lambda pair: pair[0]))
     raw_exceptions = raw.get("exceptions", {})
     if not isinstance(raw_exceptions, dict):
         raise MarketCalendarError(f"{context}: exceptions 必须为对象")
@@ -424,7 +591,15 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
         closed = item.get("closed", False)
         if not isinstance(closed, bool):
             raise MarketCalendarError(f"{context}.{raw_day} closed 必须为布尔值")
-        session_ids = {session.session_id for session in weekly[day.weekday()]}
+        if kind == "benchmark":
+            session_ids = {auction.auction_id for auction in auction_times}
+        else:
+            session_ids = {
+                session.session_id
+                for session in _templates_for_date(
+                    weekly, weekly_versions, day
+                )
+            }
         closed_sessions = item.get("closed_sessions", [])
         if not isinstance(closed_sessions, list) or any(
             not isinstance(value, str) for value in closed_sessions
@@ -437,6 +612,10 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
         overrides = item.get("session_overrides", {})
         if not isinstance(overrides, dict):
             raise MarketCalendarError(f"{context}.{raw_day} session_overrides 无效")
+        if kind == "benchmark" and overrides:
+            raise MarketCalendarError(
+                f"{context}.{raw_day}: benchmark 不支持 session_overrides"
+            )
         for session_id, override in overrides.items():
             if session_id not in session_ids or not isinstance(override, dict):
                 raise MarketCalendarError(
@@ -483,6 +662,9 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
         display_order=display_order,
         weekly=weekly,
         exceptions=exceptions,
+        weekly_versions=weekly_versions,
+        auction_times=auction_times,
+        auction_weekdays=auction_weekdays,
     )
 
 
@@ -495,17 +677,23 @@ def _windows_for_date(market: _Market, local_date: date) -> list[_SessionWindow]
     closed_sessions = set(exception.get("closed_sessions", ()))
     overrides = exception.get("session_overrides", {})
     windows: list[_SessionWindow] = []
-    for template in market.weekly.get(local_date.weekday(), []):
+    for template in _templates_for_date(
+        market.weekly, market.weekly_versions, local_date
+    ):
         if template.session_id in closed_sessions:
             continue
         override = overrides.get(template.session_id, {})
         if override.get("closed"):
             continue
-        open_minutes = (
-            _parse_hhmm(override["open"])
-            if "open" in override
-            else template.open_minutes
-        )
+        if "open" in override:
+            open_minutes = _parse_hhmm(override["open"])
+        elif (
+            template.open_us_dst_minutes is not None
+            and _us_dst_active_date(local_date)
+        ):
+            open_minutes = template.open_us_dst_minutes
+        else:
+            open_minutes = template.open_minutes
         if "close" in override:
             close_minutes = _parse_hhmm(override["close"], allow_24=True)
         elif (
@@ -546,7 +734,7 @@ def _to_utc(when: datetime | None) -> datetime:
 
 
 def _market_info(market: _Market) -> dict[str, Any]:
-    return {
+    info: dict[str, Any] = {
         "id": market.market_id,
         "name": market.name,
         "exchange": market.exchange,
@@ -564,6 +752,24 @@ def _market_info(market: _Market) -> dict[str, Any]:
         "notes": market.notes,
         "exception_count": len(market.exceptions),
     }
+    if market.kind == "benchmark":
+        info["auction_times"] = [
+            {
+                "id": auction.auction_id,
+                "label": auction.label,
+                "time": f"{auction.minute // 60:02d}:{auction.minute % 60:02d}",
+            }
+            for auction in market.auction_times
+        ]
+        info["auction_days"] = [
+            WEEKDAY_KEYS[index] for index in sorted(market.auction_weekdays)
+        ]
+    if market.weekly_versions:
+        info["schedule_versions"] = [
+            effective.isoformat()
+            for effective, _weekly in market.weekly_versions
+        ]
+    return info
 
 
 def list_markets() -> list[dict[str, Any]]:
@@ -587,8 +793,7 @@ def _status_for(
 ) -> MarketStatus:
     local_dt = _utc_to_local(market, when_utc)
     local_date = local_dt.date()
-    covered = market.coverage_start <= local_date <= market.coverage_end
-    if not covered:
+    if local_date < market.coverage_start:
         return MarketStatus(
             market_id=market.market_id,
             name=market.name,
@@ -602,6 +807,55 @@ def _status_for(
             coverage_start=market.coverage_start,
             coverage_end=market.coverage_end,
             source=market.source,
+            updated_at=market.updated_at,
+        )
+    if local_date > market.coverage_end:
+        return MarketStatus(
+            market_id=market.market_id,
+            name=market.name,
+            exchange=market.exchange,
+            country=market.country,
+            kind=market.kind,
+            timezone_name=market.timezone_name,
+            local_datetime=local_dt,
+            covered=False,
+            status="expired",
+            coverage_start=market.coverage_start,
+            coverage_end=market.coverage_end,
+            source=market.source,
+            updated_at=market.updated_at,
+        )
+    if market.kind == "benchmark":
+        exception = market.exceptions.get(local_date, {})
+        closed_today = (
+            bool(exception.get("closed"))
+            or local_date.weekday() not in market.auction_weekdays
+        )
+        open_auction_ids = {
+            auction.auction_id
+            for auction in market.auction_times
+            if auction.auction_id not in set(exception.get("closed_sessions", ()))
+        }
+        if not open_auction_ids:
+            closed_today = True
+        next_auction = _next_auction_after(market, when_utc, local_date)
+        return MarketStatus(
+            market_id=market.market_id,
+            name=market.name,
+            exchange=market.exchange,
+            country=market.country,
+            kind=market.kind,
+            timezone_name=market.timezone_name,
+            local_datetime=local_dt,
+            covered=True,
+            status="closed" if closed_today else "benchmark",
+            session_label="" if closed_today else "场外基准定价（非交易所开闭市）",
+            holiday_name=str(exception.get("name", "")),
+            next_change=next_auction,
+            coverage_start=market.coverage_start,
+            coverage_end=market.coverage_end,
+            source=market.source,
+            updated_at=market.updated_at,
         )
     windows: list[_SessionWindow] = []
     for delta in (-1, 0):
@@ -636,6 +890,7 @@ def _status_for(
             coverage_start=market.coverage_start,
             coverage_end=market.coverage_end,
             source=market.source,
+            updated_at=market.updated_at,
         )
     next_start: datetime | None = None
     for delta in range(0, now_scan_days + 1):
@@ -661,7 +916,33 @@ def _status_for(
         coverage_start=market.coverage_start,
         coverage_end=market.coverage_end,
         source=market.source,
+        updated_at=market.updated_at,
     )
+
+
+def _next_auction_after(
+    market: _Market, when_utc: datetime, local_date: date, scan_days: int = 21
+) -> datetime | None:
+    for delta in range(0, scan_days + 1):
+        day = local_date + timedelta(days=delta)
+        if day > market.coverage_end:
+            break
+        if day.weekday() not in market.auction_weekdays:
+            continue
+        exception = market.exceptions.get(day, {})
+        if exception.get("closed"):
+            continue
+        closed_sessions = set(exception.get("closed_sessions", ()))
+        for auction in market.auction_times:
+            if auction.auction_id in closed_sessions:
+                continue
+            start_local = datetime.combine(day, time(0)) + timedelta(
+                minutes=auction.minute
+            )
+            start_utc = _local_to_utc(market, start_local)
+            if start_utc > when_utc:
+                return start_utc
+    return None
 
 
 def market_status(market_id: str, when: datetime | None = None) -> MarketStatus:
@@ -689,6 +970,92 @@ def market_statuses(when: datetime | None = None) -> list[MarketStatus]:
 
 def is_market_open(market_id: str, when: datetime | None = None) -> bool:
     return market_status(market_id, when).is_open
+
+
+def market_events(
+    market_id: str, start: datetime, end: datetime
+) -> list[MarketEvent]:
+    """List exchange open/close events in [start, end), both UTC-aware."""
+
+    start_utc = _to_utc(start)
+    end_utc = _to_utc(end)
+    if end_utc <= start_utc:
+        return []
+    market = _build_market(market_id)
+    if market.kind != "exchange":
+        return []
+    first_date = _utc_to_local(market, start_utc).date() - timedelta(days=1)
+    last_date = _utc_to_local(market, end_utc).date() + timedelta(days=1)
+    events: list[MarketEvent] = []
+    current = first_date
+    while current <= last_date:
+        for window in _windows_for_date(market, current):
+            if start_utc <= window.start_utc < end_utc:
+                events.append(
+                    MarketEvent(
+                        market_id=market.market_id,
+                        market_name=market.name,
+                        event_type="open",
+                        time_utc=window.start_utc,
+                        session_id=window.session_id,
+                        session_label=window.label,
+                    )
+                )
+            if start_utc <= window.end_utc < end_utc:
+                events.append(
+                    MarketEvent(
+                        market_id=market.market_id,
+                        market_name=market.name,
+                        event_type="close",
+                        time_utc=window.end_utc,
+                        session_id=window.session_id,
+                        session_label=window.label,
+                    )
+                )
+        current += timedelta(days=1)
+    events.sort(key=lambda event: (event.time_utc, event.market_id))
+    return events
+
+
+def market_coverage_status(
+    market_id: str, today: date | None = None
+) -> dict[str, Any]:
+    market = _build_market(market_id)
+    day = today or date.today()
+    days_left = (market.coverage_end - day).days
+    if day > market.coverage_end:
+        level = "expired"
+    elif days_left <= 30:
+        level = "30d"
+    elif days_left <= 90:
+        level = "90d"
+    else:
+        level = "ok"
+    return {
+        "id": market.market_id,
+        "name": market.name,
+        "coverage_start": market.coverage_start.isoformat(),
+        "coverage_end": market.coverage_end.isoformat(),
+        "updated_at": market.updated_at,
+        "days_left": days_left,
+        "level": level,
+    }
+
+
+def market_coverage_warnings(
+    today: date | None = None,
+    market_ids: list[str] | tuple[str, ...] | None = None,
+) -> list[dict[str, Any]]:
+    ids = list(market_ids) if market_ids is not None else _market_ids()
+    warnings: list[dict[str, Any]] = []
+    for market_id in ids:
+        try:
+            status = market_coverage_status(market_id, today)
+        except MarketCalendarError:
+            continue
+        if status["level"] != "ok":
+            warnings.append(status)
+    return warnings
 
 
 def validate_market_calendars() -> list[str]:

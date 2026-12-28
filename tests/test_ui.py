@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1780,7 +1780,7 @@ class UiTests(unittest.TestCase):
             return_value=[sge, comex],
         ):
             strip.set_markets(["comex", "sge"])
-            self.assertEqual(strip.selected_markets(), ["sge", "comex"])
+            self.assertEqual(strip.selected_markets(), ["comex", "sge"])
             self.assertEqual(strip.title_label.text(), "全球市场")
             self.assertIn("仅覆盖已接入市场", strip.caption_label.text())
             self.assertEqual(strip.chips["sge"].text(), "SGE 开")
@@ -1799,20 +1799,61 @@ class UiTests(unittest.TestCase):
     def test_settings_dialog_market_status_controls(self):
         from goldpulse.dialogs import SettingsDialog as RealSettingsDialog
 
+        def market_item(dialog, market_id):
+            for index in range(dialog.market_list.count()):
+                item = dialog.market_list.item(index)
+                if item.data(Qt.ItemDataRole.UserRole) == market_id:
+                    return item
+            raise AssertionError(f"missing market item {market_id}")
+
         dialog = RealSettingsDialog(
             None, Settings(market_status_enabled=True, market_status_markets=["comex", "ose"])
         )
         self.assertTrue(dialog.market_status_check.isChecked())
-        self.assertTrue(dialog.market_checks["comex"].isChecked())
-        self.assertTrue(dialog.market_checks["ose"].isChecked())
-        self.assertFalse(dialog.market_checks["sge"].isChecked())
-        dialog.market_checks["mcx"].setChecked(True)
-        dialog.market_checks["comex"].setChecked(False)
+        self.assertEqual(
+            market_item(dialog, "comex").checkState(), Qt.CheckState.Checked
+        )
+        self.assertEqual(
+            market_item(dialog, "ose").checkState(), Qt.CheckState.Checked
+        )
+        self.assertEqual(
+            market_item(dialog, "sge").checkState(), Qt.CheckState.Unchecked
+        )
+        market_item(dialog, "mcx").setCheckState(Qt.CheckState.Checked)
+        market_item(dialog, "comex").setCheckState(Qt.CheckState.Unchecked)
+        mcx_row = next(
+            index
+            for index in range(dialog.market_list.count())
+            if dialog.market_list.item(index).data(Qt.ItemDataRole.UserRole) == "mcx"
+        )
+        dialog.market_list.insertItem(0, dialog.market_list.takeItem(mcx_row))
+        dialog.market_alert_check.setChecked(True)
+        self.assertTrue(dialog.market_alert_lead_combo.isEnabled())
+        self.assertTrue(dialog.market_alert_event_checks["open"].isEnabled())
+        dialog.market_alert_lead_combo.setCurrentIndex(
+            dialog.market_alert_lead_combo.findData(10)
+        )
+        dialog.market_alert_event_checks["before_close"].setChecked(False)
         values = dialog.values()
         self.assertTrue(values["market_status_enabled"])
-        self.assertEqual(values["market_status_markets"], ["ose", "mcx"])
+        self.assertEqual(values["market_status_markets"], ["mcx", "ose"])
+        self.assertTrue(values["market_status_show_full"])
+        self.assertTrue(values["market_status_show_minimal"])
+        self.assertEqual(dialog.market_list.count(), 7)
+        self.assertIn("已接入 7 个市场", dialog.market_coverage_label.text())
+        self.assertIn("2027-12-31", dialog.market_coverage_label.text())
+        self.assertIn("2026-12-31", dialog.market_coverage_label.text())
+        self.assertIn("数据最近更新", dialog.market_coverage_label.text())
+        self.assertTrue(values["market_alerts_enabled"])
+        self.assertEqual(values["market_alert_lead_minutes"], 10)
+        self.assertEqual(
+            values["market_alert_events"],
+            ["before_open", "open", "close"],
+        )
         dialog.market_status_check.setChecked(False)
-        self.assertFalse(dialog.market_checks["ose"].isEnabled())
+        self.assertFalse(dialog.market_list.isEnabled())
+        self.assertFalse(dialog.market_full_check.isEnabled())
+        self.assertFalse(dialog.market_minimal_check.isEnabled())
         self.assertFalse(dialog.values()["market_status_enabled"])
 
     def test_settings_center_applies_market_status_selection(self):
@@ -1834,12 +1875,23 @@ class UiTests(unittest.TestCase):
             "proxy_url": ctrl.settings.proxy_url,
             "market_status_enabled": False,
             "market_status_markets": ["sge", "ose", "bogus", "sge"],
+            "market_status_show_full": True,
+            "market_status_show_minimal": False,
+            "market_alerts_enabled": True,
+            "market_alert_lead_minutes": 10,
+            "market_alert_events": ["before_open", "open"],
         }
         FakeSettingsDialog.values_to_return = values
         with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
             ctrl._on_settings_center_triggered()
         self.assertFalse(ctrl.settings.market_status_enabled)
         self.assertEqual(ctrl.settings.market_status_markets, ["sge", "ose"])
+        self.assertTrue(ctrl.settings.market_alerts_enabled)
+        self.assertEqual(ctrl.settings.market_alert_lead_minutes, 10)
+        self.assertEqual(
+            ctrl.settings.market_alert_events, ["before_open", "open"]
+        )
+        self.assertFalse(ctrl.settings.market_status_show_minimal)
         self.assertFalse(strip.isVisible())
         self.assertEqual(card.height(), CARD_H - MARKET_STRIP_EXTRA)
         self.assertEqual(ctrl.window.height(), WINDOW_H - MARKET_STRIP_EXTRA)
@@ -1851,6 +1903,11 @@ class UiTests(unittest.TestCase):
         self.assertEqual(strip.selected_markets(), ["sge", "ose"])
         self.assertEqual(card.height(), CARD_H)
         self.assertEqual(ctrl.window.height(), WINDOW_H)
+        ctrl.window.set_ghost_mode(True)
+        self.assertFalse(strip.isVisible())
+        self.assertEqual(
+            card.height(), GHOST_H - GHOST_STRIP_EXTRA
+        )
 
     def test_market_status_strip_embedded_in_card_and_ghost_mode(self):
         ctrl = self.controller
@@ -1873,6 +1930,174 @@ class UiTests(unittest.TestCase):
         self.assertFalse(strip._compact)
         self.assertEqual(card.height(), CARD_H)
         self.assertEqual(ctrl.window.height(), WINDOW_H)
+
+    def test_market_status_strip_all_closed_benchmark_and_countdown(self):
+        from goldpulse.global_markets import market_status
+        from goldpulse.market_status_ui import MarketStatusStrip
+
+        strip = self.controller.window.card.market_strip
+        self.assertIn("最近：", strip.next_label.text())
+        self.assertIn("后", strip.next_label.text())
+        self.assertEqual(MarketStatusStrip._format_remaining(3720), "1小时2分")
+        closed_statuses = [
+            market_status(mid, datetime(2026, 12, 26, 12, 0, tzinfo=BEIJING_TZ))
+            for mid in ("sge", "comex", "ose", "mcx")
+        ]
+        self.assertTrue(all(item.status == "closed" for item in closed_statuses))
+        with patch(
+            "goldpulse.market_status_ui.market_statuses",
+            return_value=closed_statuses,
+        ):
+            strip.set_markets(["sge", "comex", "ose", "mcx"])
+            self.assertFalse(strip.all_closed_label.isHidden())
+            self.assertTrue(strip.chips["sge"].isHidden())
+        lbma = market_status("lbma", datetime(2026, 1, 5, 10, 30, tzinfo=timezone.utc))
+        self.assertEqual(lbma.status, "benchmark")
+        with patch(
+            "goldpulse.market_status_ui.market_statuses",
+            return_value=[lbma],
+        ):
+            strip.set_markets(["lbma"])
+            self.assertEqual(strip.chips["lbma"].text(), "LBMA 定价")
+            self.assertTrue(strip.chips["lbma"].isHidden() is False)
+        strip.set_markets(["sge", "comex", "ose", "mcx"])
+
+    def test_market_status_mode_visibility_and_all_markets_order(self):
+        ctrl = self.controller
+        card = ctrl.window.card
+        strip = card.market_strip
+        ctrl.settings.market_status_show_full = False
+        ctrl.settings.market_status_show_minimal = True
+        ctrl._apply_market_status_settings()
+        self.app.processEvents()
+        self.assertFalse(strip.isVisible())
+        self.assertEqual(card.height(), CARD_H - MARKET_STRIP_EXTRA)
+        ctrl.window.set_ghost_mode(True)
+        self.app.processEvents()
+        self.assertTrue(strip.isVisible())
+        self.assertEqual(card.height(), GHOST_H)
+        ctrl.window.set_ghost_mode(False)
+        all_ids = ["hkgx", "lbma", "sge", "comex", "ose", "mcx", "dgcx"]
+        ctrl.settings.market_status_show_full = True
+        ctrl.settings.market_status_markets = all_ids
+        ctrl._apply_market_status_settings()
+        self.assertTrue(strip.isVisible())
+        self.assertEqual(strip.selected_markets(), all_ids)
+        self.assertEqual(card.height(), CARD_H)
+        self.assertIn("2026-12-31", strip.caption_label.text())
+        self.assertEqual(ctrl.window.height(), WINDOW_H)
+
+    def test_settings_center_rejects_empty_market_selection(self):
+        ctrl = self.controller
+        before = list(ctrl.settings.market_status_markets)
+        FakeSettingsDialog.values_to_return = {
+            "display_mode": ctrl.settings.display_mode,
+            "background_alpha": ctrl.settings.background_alpha,
+            "minimal_alpha": ctrl.settings.minimal_alpha,
+            "refresh_seconds": ctrl.settings.refresh_seconds,
+            "always_on_top": ctrl.settings.always_on_top,
+            "autostart": ctrl.settings.autostart,
+            "offhours_reference": ctrl.settings.offhours_reference,
+            "auto_check_updates": ctrl.settings.auto_check_updates,
+            "proxy_url": ctrl.settings.proxy_url,
+            "market_status_enabled": True,
+            "market_status_markets": [],
+        }
+        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog), patch.object(
+            ctrl, "_notify"
+        ) as notify:
+            ctrl._on_settings_center_triggered()
+        notify.assert_called_once()
+        self.assertEqual(ctrl.settings.market_status_markets, before)
+
+    def test_manual_market_calendar_check_reports_no_updates(self):
+        ctrl = self.controller
+        ctrl._market_calendar_check_silent = False
+        with patch.object(ctrl, "_show_info") as show:
+            ctrl._on_market_calendar_checked({"items": {}, "errors": {}})
+        show.assert_called_once()
+        self.assertEqual(show.call_args.args[0], "全球市场日历已是最新")
+
+    def test_market_detail_dialog_and_menu_actions(self):
+        from goldpulse.dialogs import MarketDetailDialog
+
+        dialog = MarketDetailDialog(None)
+        self.assertEqual(dialog.table.rowCount(), 7)
+        self.assertEqual(dialog.table.columnCount(), 8)
+        self.assertIn("覆盖提醒", dialog.summary_label.text())
+        dialog.refresh()
+        self.assertEqual(dialog.table.rowCount(), 7)
+        dialog.deleteLater()
+        ctrl = self.controller
+        self.assertTrue(ctrl.act_market_detail.isEnabled())
+        with patch("goldpulse.app.MarketDetailDialog") as dialog_cls:
+            ctrl.act_market_detail.trigger()
+        dialog_cls.assert_called_once()
+        with patch.object(ctrl, "_start_market_calendar_check") as start:
+            ctrl.act_fetch_market_calendars.trigger()
+        start.assert_called_once_with(silent=False)
+
+    def test_global_calendar_coverage_warning_signature(self):
+        ctrl = self.controller
+        ctrl.settings.market_status_markets = ["hkgx"]
+        ctrl._global_calendar_warning_signature = ()
+        ctrl._warn_global_calendar_if_needed()
+        self.assertTrue(
+            any(sig.startswith("hkgx:") for sig in ctrl._global_calendar_warning_signature)
+        )
+
+    def test_market_alert_scheduler_deduplicates_and_respects_pause(self):
+        from goldpulse.global_markets import MarketEvent
+
+        ctrl = self.controller
+        now = datetime.now(timezone.utc)
+        ctrl.settings.market_alerts_enabled = True
+        ctrl.settings.market_status_markets = ["dgcx"]
+        ctrl.settings.market_alert_lead_minutes = 5
+        ctrl.settings.market_alert_events = ["before_open", "open"]
+        ctrl.settings.market_alert_sent = {}
+        ctrl.settings.alert_paused = False
+        ctrl.settings.alert_snooze_until = 0.0
+        ctrl.settings.alert_muted = False
+        event = MarketEvent(
+            "dgcx",
+            "DGCX 黄金期货",
+            "open",
+            now + timedelta(minutes=5),
+            "continuous",
+            "连续交易",
+        )
+        with patch("goldpulse.app.market_events", return_value=[event]), patch.object(
+            ctrl, "_send_market_alert"
+        ) as send:
+            ctrl._check_market_alerts()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], "before_open")
+            ctrl._check_market_alerts()
+        self.assertEqual(send.call_count, 1)
+        ctrl.settings.market_alert_sent = {}
+        event_open = MarketEvent(
+            "dgcx",
+            "DGCX 黄金期货",
+            "open",
+            now,
+            "continuous",
+            "连续交易",
+        )
+        with patch(
+            "goldpulse.app.market_events", return_value=[event_open]
+        ), patch.object(ctrl, "_send_market_alert") as send:
+            ctrl._check_market_alerts()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], "open")
+        ctrl.settings.market_alert_sent = {}
+        ctrl.settings.alert_paused = True
+        with patch(
+            "goldpulse.app.market_events", return_value=[event]
+        ), patch.object(ctrl, "_send_market_alert") as send:
+            ctrl._check_market_alerts()
+        send.assert_not_called()
+        self.assertEqual(ctrl.settings.market_alert_sent, {})
 
     def test_alert_snooze_blocks_trigger_until_cleared(self):
         ctrl = self.controller

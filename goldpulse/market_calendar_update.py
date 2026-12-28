@@ -333,6 +333,19 @@ class MarketCalendarUpdateMixin:
             )
         self._save_settings()
         self._sync_menu_checks()
+        if not self._market_calendar_check_silent:
+            if error_map:
+                self._notify(
+                    "检查全球市场日历失败",
+                    "；".join(
+                        f"{key}: {value}" for key, value in error_map.items()
+                    ),
+                )
+            elif not updated:
+                self._show_info(
+                    "全球市场日历已是最新",
+                    f"已检查 {len(items)} 个已接入市场，未发现更新。",
+                )
 
     def _on_market_calendar_check_failed(self, message: str) -> None:
         self._market_calendar_checking = False

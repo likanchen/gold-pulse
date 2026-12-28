@@ -54,12 +54,12 @@ from .reference import (
 from .market_status_ui import MarketStatusStrip
 
 CARD_W = 376
-CARD_H = 346
-MARKET_STRIP_EXTRA = 26
+CARD_H = 354
+MARKET_STRIP_EXTRA = 34
 CARD_H_NO_MARKET = CARD_H - MARKET_STRIP_EXTRA
 GHOST_W = 300
-GHOST_H = 144
-GHOST_STRIP_EXTRA = 18
+GHOST_H = 152
+GHOST_STRIP_EXTRA = 26
 GHOST_H_NO_MARKET = GHOST_H - GHOST_STRIP_EXTRA
 SHADOW_MARGIN = 14
 WINDOW_W = CARD_W + SHADOW_MARGIN * 2
@@ -1550,7 +1550,8 @@ class Card(QWidget):
         self._estimate_warnings: tuple[str, ...] = ()
         self._estimate_recent = False
         self._estimate_history_provider = ""
-        self._market_strip_enabled = True
+        self._market_strip_full = True
+        self._market_strip_minimal = True
         self.setFixedSize(CARD_W, CARD_H)
 
         self.coin = CoinBadge()
@@ -1642,7 +1643,7 @@ class Card(QWidget):
             root.addSpacing(_px(2, s))
             root.addWidget(self.range_panel)
             root.addWidget(self.chart)
-            if self._market_strip_enabled:
+            if self._market_strip_minimal:
                 self.market_strip.set_compact(True)
                 self.market_strip.show()
                 root.addSpacing(_px(2, s))
@@ -1662,7 +1663,7 @@ class Card(QWidget):
             root.addSpacing(_px(8, s))
             root.addWidget(self.chart)
             root.addSpacing(_px(2, s))
-            if self._market_strip_enabled:
+            if self._market_strip_full:
                 self.market_strip.show()
                 root.addWidget(self.market_strip)
                 root.addSpacing(_px(4, s))
@@ -1683,10 +1684,10 @@ class Card(QWidget):
 
     # ---- 外部状态接口 -----------------------------------------------------
     def _full_height(self) -> int:
-        return CARD_H if self._market_strip_enabled else CARD_H_NO_MARKET
+        return CARD_H if self._market_strip_full else CARD_H_NO_MARKET
 
     def _ghost_height(self) -> int:
-        return GHOST_H if self._market_strip_enabled else GHOST_H_NO_MARKET
+        return GHOST_H if self._market_strip_minimal else GHOST_H_NO_MARKET
 
     def set_alpha(self, value: float) -> None:
         self._alpha = float(value)
@@ -1736,9 +1737,20 @@ class Card(QWidget):
 
     def set_market_strip_enabled(self, enabled: bool) -> None:
         enabled = bool(enabled)
-        if enabled == self._market_strip_enabled:
+        self.set_market_strip_mode_visibility(enabled, enabled)
+
+    def set_market_strip_mode_visibility(
+        self, full_enabled: bool, minimal_enabled: bool
+    ) -> None:
+        full_enabled = bool(full_enabled)
+        minimal_enabled = bool(minimal_enabled)
+        if (
+            full_enabled == self._market_strip_full
+            and minimal_enabled == self._market_strip_minimal
+        ):
             return
-        self._market_strip_enabled = enabled
+        self._market_strip_full = full_enabled
+        self._market_strip_minimal = minimal_enabled
         self.setFixedSize(
             _px(GHOST_W if self._ghost else CARD_W, self._scale),
             _px(self._ghost_height() if self._ghost else self._full_height(), self._scale),

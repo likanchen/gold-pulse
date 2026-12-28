@@ -155,7 +155,10 @@ class OverlayWindow(QWidget):
         self.setWindowFlags(self._window_flags(settings.always_on_top))
 
         self.card = Card(settings.refresh_seconds, self)
-        self.card.set_market_strip_enabled(bool(settings.market_status_enabled))
+        self.card.set_market_strip_mode_visibility(
+            bool(settings.market_status_enabled and settings.market_status_show_full),
+            bool(settings.market_status_enabled and settings.market_status_show_minimal),
+        )
         self.card.market_strip.set_markets(settings.market_status_markets)
         self.card.set_alpha(
             settings.minimal_alpha if self._ghost else settings.background_alpha
@@ -318,8 +321,13 @@ class OverlayWindow(QWidget):
         self.grip.setVisible(not self._locked)
 
     def set_market_strip_enabled(self, enabled: bool) -> None:
+        self.set_market_strip_mode_visibility(enabled, enabled)
+
+    def set_market_strip_mode_visibility(
+        self, full_enabled: bool, minimal_enabled: bool
+    ) -> None:
         edges = self._anchored_edges()
-        self.card.set_market_strip_enabled(bool(enabled))
+        self.card.set_market_strip_mode_visibility(full_enabled, minimal_enabled)
         self._apply_ui_scale(self._ui_scale)
         self._restore_edge_anchors(edges)
         self.update()

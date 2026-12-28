@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -52,7 +52,13 @@ from .calendar_update import (
     fetch_remote_calendar_signature,
     verify_remote_calendar_signature,
 )
-from .global_markets import configure_market_override_dir, list_markets
+from .global_markets import (
+    configure_market_override_dir,
+    list_markets,
+    market_coverage_warnings,
+    market_events,
+    market_statuses,
+)
 from .market_calendar_update import (
     MarketCalendarBridge,
     MarketCalendarUpdateMixin,
@@ -64,7 +70,7 @@ from .hotkeys import (
 )
 from .notify import show_windows_toast
 from .settings_actions import SettingsActionsMixin
-from .dialogs import AlertDialog, ReferenceParamsDialog, SettingsDialog
+from .dialogs import AlertDialog, MarketDetailDialog, ReferenceParamsDialog, SettingsDialog
 from .diagnostics import export_diagnostics_bundle
 from .market import (
     BEIJING_TZ,
@@ -96,6 +102,8 @@ from .settings import (
     ALLOWED_ALPHAS,
     ALLOWED_DISPLAY_MODES,
     ALLOWED_INTERVALS,
+    ALLOWED_MARKET_ALERT_LEAD,
+    ALL_MARKET_ALERT_EVENTS,
     DISPLAY_MODE_FULL,
     DISPLAY_MODE_MINIMAL,
     MINIMAL_ALPHAS,
@@ -337,6 +345,9 @@ class GoldPulseController(
         self._last_snapshot_ok_at = ""
         self._last_reference_ok_at = ""
         self._calendar_warned = False
+        self._global_calendar_warning_signature: tuple[str, ...] = ()
+        self._global_calendar_warning_day: object | None = None
+        self._market_alert_next_at = 0.0
         self._last_diagnostics = ""
         self._update_available: UpdateInfo | None = None
         self._update_checking = False
@@ -406,6 +417,7 @@ class GoldPulseController(
         self._tick_timer.timeout.connect(self._on_tick)
         self._tick_timer.start()
         self._warn_calendar_if_needed()
+        self._warn_global_calendar_if_needed()
         if start_feed and self.settings.auto_check_updates:
             QTimer.singleShot(2500, self._auto_check_updates)
         self._setup_calendar_auto_update(start_feed)
@@ -544,6 +556,18 @@ class GoldPulseController(
         self.act_fetch_calendar = QAction("从 GitHub 更新休市日历…", self.reference_menu)
         self.act_fetch_calendar.triggered.connect(self._on_fetch_calendar_triggered)
         self.reference_menu.addAction(self.act_fetch_calendar)
+
+        self.act_market_detail = QAction("市场开闭市详情…", self.reference_menu)
+        self.act_market_detail.triggered.connect(self._on_market_detail_triggered)
+        self.reference_menu.addAction(self.act_market_detail)
+
+        self.act_fetch_market_calendars = QAction(
+            "检查全球市场日历更新", self.reference_menu
+        )
+        self.act_fetch_market_calendars.triggered.connect(
+            self._on_fetch_market_calendars_triggered
+        )
+        self.reference_menu.addAction(self.act_fetch_market_calendars)
 
         self.act_auto_update_calendar = QAction(
             "启动时自动更新休市与市场日历", self.reference_menu
@@ -1135,6 +1159,51 @@ class GoldPulseController(
             except Exception:  # pragma: no cover
                 log.debug("托盘日历提示失败", exc_info=True)
 
+    def _warn_global_calendar_if_needed(self, *, force: bool = False) -> None:
+        if not self.settings.market_status_enabled:
+            self._global_calendar_warning_day = None
+            return
+        today = now_beijing().date()
+        self._global_calendar_warning_day = today
+        warnings = market_coverage_warnings(
+            today, self.settings.market_status_markets
+        )
+        signature = tuple(
+            sorted(f"{item['id']}:{item['level']}" for item in warnings)
+        )
+        if not signature:
+            self._global_calendar_warning_signature = ()
+            return
+        if not force and signature == self._global_calendar_warning_signature:
+            return
+        self._global_calendar_warning_signature = signature
+        parts: list[str] = []
+        for item in warnings:
+            if item["level"] == "expired":
+                parts.append(
+                    f"{item['id']} 数据已过期（仅覆盖至 {item['coverage_end']}）"
+                )
+            else:
+                parts.append(
+                    f"{item['id']} 还剩 {item['days_left']} 天（覆盖至 {item['coverage_end']}）"
+                )
+        message = (
+            "全球市场日历覆盖期不足："
+            + "；".join(parts)
+            + "。请在右键菜单 → 参考设置 → 检查全球市场日历更新，或开启自动更新。"
+        )
+        log.warning("全球市场日历覆盖提醒: %s", message)
+        if self.tray is not None:
+            try:
+                self.tray.showMessage(
+                    "金脉 · 全球市场日历需更新",
+                    message,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    9000,
+                )
+            except Exception:  # pragma: no cover
+                log.debug("托盘全球市场日历提示失败", exc_info=True)
+
     # ---- 到价提醒（多目标 + 历史 + 重复/静音/暂停） -----------------------
     def _has_alert_targets(self) -> bool:
         s = self.settings
@@ -1444,6 +1513,111 @@ class GoldPulseController(
         except Exception:  # pragma: no cover
             pass
 
+    # ---- 全球市场开/休市提醒 ------------------------------------------------
+    def _check_market_alerts(self) -> None:
+        s = self.settings
+        if not s.market_alerts_enabled or not s.market_status_markets:
+            return
+        if s.alert_paused or self._alert_snoozed():
+            return
+        event_keys = set(s.market_alert_events)
+        if not event_keys:
+            return
+        now = datetime.now(timezone.utc)
+        grace_seconds = 90
+        window_start = now - timedelta(seconds=grace_seconds)
+        lead = int(s.market_alert_lead_minutes or 0)
+        window_end = now + timedelta(seconds=max(0, lead * 60) + 120)
+        try:
+            valid_market_ids = {
+                str(item.get("id") or "") for item in list_markets()
+            }
+        except Exception:  # noqa: BLE001
+            log.exception("读取全球市场列表失败")
+            return
+        sent = dict(s.market_alert_sent or {})
+        changed = False
+        for market_id in s.market_status_markets:
+            if market_id not in valid_market_ids:
+                continue
+            try:
+                events = market_events(market_id, window_start, window_end)
+            except Exception:  # noqa: BLE001
+                log.warning("读取市场事件失败: %s", market_id, exc_info=True)
+                continue
+            for event in events:
+                triggers: list[tuple[str, datetime]] = []
+                if event.event_type == "open":
+                    if "open" in event_keys:
+                        triggers.append(("open", event.time_utc))
+                    if lead > 0 and "before_open" in event_keys:
+                        triggers.append(
+                            (
+                                "before_open",
+                                event.time_utc - timedelta(minutes=lead),
+                            )
+                        )
+                elif event.event_type == "close":
+                    if "close" in event_keys:
+                        triggers.append(("close", event.time_utc))
+                    if lead > 0 and "before_close" in event_keys:
+                        triggers.append(
+                            (
+                                "before_close",
+                                event.time_utc - timedelta(minutes=lead),
+                            )
+                        )
+                for trigger_kind, trigger_time in triggers:
+                    if not (window_start <= trigger_time <= now):
+                        continue
+                    key = (
+                        f"{event.market_id}|{event.event_type}|"
+                        f"{trigger_kind}|{event.time_utc.isoformat()}"
+                    )
+                    if key in sent:
+                        continue
+                    sent[key] = now.isoformat(timespec="seconds")
+                    changed = True
+                    self._send_market_alert(event, trigger_kind, lead)
+        if not changed:
+            return
+        if len(sent) > 128:
+            sent = dict(list(sent.items())[-128:])
+        s.market_alert_sent = sent
+        self._save_settings()
+
+    def _send_market_alert(self, event, trigger_kind: str, lead: int) -> None:
+        name = event.market_name
+        session = event.session_label or "交易时段"
+        bj_time = event.time_utc.astimezone(BEIJING_TZ).strftime("%H:%M")
+        if trigger_kind == "before_open":
+            title = "金脉 · 市场开市提醒"
+            text = f"{name} 将在 {lead} 分钟后开市（{session}，北京时间 {bj_time}）"
+        elif trigger_kind == "open":
+            title = "金脉 · 市场开市提醒"
+            text = f"{name} 已开市（{session}，北京时间 {bj_time}）"
+        elif trigger_kind == "before_close":
+            title = "金脉 · 市场休市提醒"
+            text = f"{name} 将在 {lead} 分钟后休市（{session}，北京时间 {bj_time}）"
+        else:
+            title = "金脉 · 市场休市提醒"
+            text = f"{name} 已休市（{session}，北京时间 {bj_time}）"
+        log.info("市场提醒: %s %s", title, text)
+        if self.settings.alert_muted:
+            return
+        if self.tray is not None:
+            try:
+                self.tray.showMessage(
+                    title,
+                    text,
+                    QSystemTrayIcon.MessageIcon.Information,
+                    8000,
+                )
+            except Exception:  # pragma: no cover
+                log.debug("托盘市场提醒失败", exc_info=True)
+        else:
+            self._toast_fallback(title, text)
+
     # ---- OTA 更新（GitHub Release） ---------------------------------------
     def _apply_proxy_env(self) -> None:
         url = (self.settings.proxy_url or "").strip()
@@ -1471,6 +1645,33 @@ class GoldPulseController(
         if int(dialog.exec()) != 1:
             return
         values = dialog.values()
+        market_status_enabled = bool(
+            values.get("market_status_enabled", self.settings.market_status_enabled)
+        )
+        raw_market_ids = values.get(
+            "market_status_markets", self.settings.market_status_markets
+        )
+        valid_market_ids = {
+            str(item.get("id") or "") for item in list_markets()
+        }
+        selected_markets: list[str] = []
+        if isinstance(raw_market_ids, (list, tuple)):
+            for market_id in raw_market_ids:
+                if (
+                    isinstance(market_id, str)
+                    and market_id in valid_market_ids
+                    and market_id not in selected_markets
+                ):
+                    selected_markets.append(market_id)
+        else:
+            selected_markets = [
+                market_id
+                for market_id in self.settings.market_status_markets
+                if market_id in valid_market_ids
+            ]
+        if market_status_enabled and not selected_markets:
+            self._notify("设置未保存", "请至少选择一个要显示的全球市场。")
+            return
         old_top = bool(self.settings.always_on_top)
         old_autostart = bool(self.settings.autostart)
         old_offhours = bool(self.settings.offhours_reference)
@@ -1495,26 +1696,40 @@ class GoldPulseController(
         click_through = bool(values.get("click_through", old_click_through))
         if click_through != old_click_through:
             self._on_click_through_triggered(click_through)
-        market_status_enabled = bool(
-            values.get("market_status_enabled", self.settings.market_status_enabled)
-        )
-        market_status_markets = values.get(
-            "market_status_markets", self.settings.market_status_markets
-        )
-        if isinstance(market_status_markets, (list, tuple)):
-            valid_market_ids = {
-                str(item.get("id") or "") for item in list_markets()
-            }
-            selected_markets: list[str] = []
-            for market_id in market_status_markets:
-                if (
-                    isinstance(market_id, str)
-                    and market_id in valid_market_ids
-                    and market_id not in selected_markets
-                ):
-                    selected_markets.append(market_id)
-            self.settings.market_status_markets = selected_markets
+        self.settings.market_status_markets = selected_markets
         self.settings.market_status_enabled = market_status_enabled
+        self.settings.market_status_show_full = bool(
+            values.get(
+                "market_status_show_full", self.settings.market_status_show_full
+            )
+        )
+        self.settings.market_status_show_minimal = bool(
+            values.get(
+                "market_status_show_minimal", self.settings.market_status_show_minimal
+            )
+        )
+        self.settings.market_alerts_enabled = bool(
+            values.get(
+                "market_alerts_enabled", self.settings.market_alerts_enabled
+            )
+        )
+        raw_lead = values.get(
+            "market_alert_lead_minutes", self.settings.market_alert_lead_minutes
+        )
+        if isinstance(raw_lead, (int, float)) and not isinstance(raw_lead, bool):
+            self.settings.market_alert_lead_minutes = min(
+                ALLOWED_MARKET_ALERT_LEAD,
+                key=lambda value: abs(value - float(raw_lead)),
+            )
+        raw_events = values.get(
+            "market_alert_events", self.settings.market_alert_events
+        )
+        if isinstance(raw_events, (list, tuple)):
+            self.settings.market_alert_events = [
+                event_key
+                for event_key in ALL_MARKET_ALERT_EVENTS
+                if event_key in raw_events
+            ]
         self._apply_market_status_settings()
         self._save_settings()
         self._sync_menu_checks()
@@ -1564,6 +1779,16 @@ class GoldPulseController(
         if text is None:
             raise ValueError("远端日历请求未返回内容")
         return text
+
+    def _on_market_detail_triggered(self) -> None:
+        dialog = MarketDetailDialog(self.window)
+        dialog.exec()
+
+    def _on_fetch_market_calendars_triggered(self) -> None:
+        if getattr(self, "_market_calendar_checking", False):
+            self._show_info("正在检查", "全球市场日历更新检查正在进行，请稍候。")
+            return
+        self._start_market_calendar_check(silent=False)
 
     def _fetch_remote_calendar_signature_text(self, timeout: float = 8.0) -> str:
         return fetch_remote_calendar_signature(timeout=timeout)
@@ -1731,12 +1956,30 @@ class GoldPulseController(
             f"轮询：用户间隔={self.settings.refresh_seconds}s；当前有效={self._effective_interval}s；到价提醒={self._alert_summary() or '未设置'}（重复={self.settings.alert_repeat}，静音={self.settings.alert_muted}，暂停={self.settings.alert_paused}，暂停至={(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.settings.alert_snooze_until)) if self.settings.alert_snooze_until else '无')}）",
             f"节假日历：覆盖={status['earliest']}~{status['latest']}；来源={status['source']}；更新={status['updated_at'] or '未记录'}；用户覆盖={status['user_override']}；覆盖今天={calendar_covers(now.date())}；已过期={status['expired']}；自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.calendar_last_check or '未记录'}；自动检查错误={self.settings.calendar_last_error or '无'}；旧覆盖已忽略={status.get('stale_user_override', False)}；错误={status['error'] or '无'}",
             f"全球市场日历：自动检查={self.settings.auto_update_calendar}；上次检查={self.settings.market_calendar_last_check or '未记录'}；错误={self.settings.market_calendar_last_error or '无'}；ETag 缓存={len(self.settings.market_calendar_etags)}",
-            f"市场开闭市状态条（主卡片内）：显示={self.settings.market_status_enabled}；已选市场={', '.join(self.settings.market_status_markets) or '无'}；仅覆盖已接入市场 SGE/COMEX/OSE/MCX；数据至 2027；时间为北京时间",
+            f"市场开闭市状态条（主卡片内）：显示={self.settings.market_status_enabled}；完整卡片={self.settings.market_status_show_full}；精简模式={self.settings.market_status_show_minimal}；已选市场={', '.join(self.settings.market_status_markets) or '无'}；仅覆盖已接入市场；时间为北京时间",
+            f"市场提醒：启用={self.settings.market_alerts_enabled}；提前={self.settings.market_alert_lead_minutes} 分钟；时点={','.join(self.settings.market_alert_events) or '无'}；已记录触发={len(self.settings.market_alert_sent)}",
             f"参考参数：品种={product.label}（{product.key}，{'自定义' if product.custom else '内置预设'}）；点差={product.spread:.2f} 元/克；溢价偏移={product.bias:+.2f}；区间带宽={product.band:.1f}",
             f"溢价样本：当前可用={sample_count}；中位数={('%.3f' % _premium) if _premium is not None else '待校准'}；稳健离散度={('%.3f' % dispersion) if dispersion is not None else '无'}",
             f"历史回补：状态={self._backfill_state}；来源={self._history_provider or '未记录'}；内存点={len(self._reference_points)}；缓存点={len(self._cached_history)}",
-            f"行情：状态={self._state}；AU9999={('%.2f' % self._snapshot.price) if self._snapshot is not None else '无'}；行情时间={self._snapshot.quote_time if self._snapshot is not None else '无'}；是否备用源={(self._snapshot.source != PRIMARY_SOURCE) if self._snapshot is not None else '无'}；上次成功={self._last_snapshot_ok_at or '无'}；上次失败={'是' if self._offline else '否'}",
+              f"行情：状态={self._state}；AU9999={('%.2f' % self._snapshot.price) if self._snapshot is not None else '无'}；行情时间={self._snapshot.quote_time if self._snapshot is not None else '无'}；是否备用源={(self._snapshot.source != PRIMARY_SOURCE) if self._snapshot is not None else '无'}；上次成功={self._last_snapshot_ok_at or '无'}；上次失败={'是' if self._offline else '否'}",
         ]
+        try:
+            for market_status_item in market_statuses():
+                lines.append(
+                    f"市场 {market_status_item.market_id}：{market_status_item.name}；类型={market_status_item.kind}；状态={market_status_item.status}；"
+                    f"本地时间={market_status_item.local_datetime:%Y-%m-%d %H:%M}（{market_status_item.timezone_name}）；"
+                    f"覆盖={market_status_item.coverage_start}~{market_status_item.coverage_end}；更新={market_status_item.updated_at or '未记录'}；"
+                    f"下一变化={market_status_item.next_change.isoformat() if market_status_item.next_change else '无'}；"
+                    f"节假日={market_status_item.holiday_name or '无'}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"全球市场明细读取失败：{exc}")
+        for warning in market_coverage_warnings(
+            now.date(), self.settings.market_status_markets
+        ):
+            lines.append(
+                f"市场覆盖提醒：{warning['id']} level={warning['level']} 剩余={warning['days_left']} 天 截止={warning['coverage_end']}"
+            )
         if self._reference is not None:
             xau_age, fx_age = quote_ages(self._reference)
             warnings = "、".join(
@@ -1798,12 +2041,21 @@ class GoldPulseController(
     # 显隐与退出
     # ------------------------------------------------------------------
     def _apply_market_status_settings(self) -> None:
-        self.window.set_market_strip_enabled(
-            bool(self.settings.market_status_enabled)
+        self.window.set_market_strip_mode_visibility(
+            bool(
+                self.settings.market_status_enabled
+                and self.settings.market_status_show_full
+            ),
+            bool(
+                self.settings.market_status_enabled
+                and self.settings.market_status_show_minimal
+            ),
         )
         self.window.card.market_strip.set_markets(
             self.settings.market_status_markets
         )
+        self._global_calendar_warning_signature = ()
+        self._warn_global_calendar_if_needed()
 
     def show_window(self) -> None:
         self.window.ensure_on_screen()
@@ -2473,6 +2725,13 @@ class GoldPulseController(
         self._apply_refresh_pacing()
         if self._has_armed_alerts():
             self._check_alert()
+        now_mono = time.monotonic()
+        if self.settings.market_alerts_enabled and now_mono >= self._market_alert_next_at:
+            self._market_alert_next_at = now_mono + 15.0
+            self._check_market_alerts()
+        today = now_beijing().date()
+        if self._global_calendar_warning_day != today:
+            self._warn_global_calendar_if_needed()
 
     def _update_tray_tooltip(self) -> None:
         if self.tray is None:
@@ -2750,7 +3009,15 @@ def _run_self_test(app: QApplication, store: SettingsStore) -> int:
         assert calendar["holiday_count"] >= 60 and str(calendar["latest"]) == "2027-12-31", "休市日历覆盖异常"
         assert calendar["error"] is None, f"休市日历加载错误: {calendar['error']}"
         market_ids = validate_market_calendars()
-        assert set(market_ids) == {"sge", "comex", "ose", "mcx"}, "全球市场日历不完整"
+        assert set(market_ids) == {
+            "sge",
+            "lbma",
+            "comex",
+            "ose",
+            "mcx",
+            "dgcx",
+            "hkgx",
+        }, "全球市场日历不完整"
         from datetime import timezone
         assert market_status(
             "comex", datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)

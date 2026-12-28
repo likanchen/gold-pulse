@@ -28,6 +28,8 @@ MINIMAL_ALPHAS = (0.0, 0.20, 0.40, 0.60)
 DISPLAY_MODE_FULL = "full"
 DISPLAY_MODE_MINIMAL = "minimal"
 ALLOWED_DISPLAY_MODES = (DISPLAY_MODE_FULL, DISPLAY_MODE_MINIMAL)
+ALLOWED_MARKET_ALERT_LEAD = (0, 1, 5, 10, 15, 30)
+ALL_MARKET_ALERT_EVENTS = ("before_open", "open", "before_close", "close")
 AUTOSTART_NAME = "GoldPulse"
 
 
@@ -70,6 +72,14 @@ class Settings:
     market_status_markets: list[str] = field(
         default_factory=lambda: ["sge", "comex", "ose", "mcx"]
     )
+    market_status_show_full: bool = True
+    market_status_show_minimal: bool = True
+    market_alerts_enabled: bool = False
+    market_alert_lead_minutes: int = 5
+    market_alert_events: list[str] = field(
+        default_factory=lambda: list(ALL_MARKET_ALERT_EVENTS)
+    )
+    market_alert_sent: dict[str, str] = field(default_factory=dict)
     alert_upper: float | None = None
     alert_lower: float | None = None
     alert_percent: float | None = None
@@ -140,6 +150,9 @@ class Settings:
             "auto_check_updates",
             "auto_update_calendar",
             "market_status_enabled",
+            "market_status_show_full",
+            "market_status_show_minimal",
+            "market_alerts_enabled",
             "alert_repeat",
             "alert_muted",
             "alert_paused",
@@ -228,6 +241,34 @@ class Settings:
                 ):
                     cleaned_markets.append(value)
             out.market_status_markets = cleaned_markets[:16]
+        lead = data.get("market_alert_lead_minutes", out.market_alert_lead_minutes)
+        if isinstance(lead, (int, float)) and not isinstance(lead, bool):
+            out.market_alert_lead_minutes = min(
+                ALLOWED_MARKET_ALERT_LEAD,
+                key=lambda value: abs(value - float(lead)),
+            )
+        else:
+            out.market_alert_lead_minutes = 5
+        raw_alert_events = data.get("market_alert_events")
+        if isinstance(raw_alert_events, list):
+            cleaned_events: list[str] = []
+            for value in raw_alert_events:
+                if (
+                    isinstance(value, str)
+                    and value in ALL_MARKET_ALERT_EVENTS
+                    and value not in cleaned_events
+                ):
+                    cleaned_events.append(value)
+            out.market_alert_events = cleaned_events
+        raw_alert_sent = data.get("market_alert_sent")
+        if isinstance(raw_alert_sent, dict):
+            for key, value in list(raw_alert_sent.items())[:512]:
+                if (
+                    isinstance(key, str)
+                    and 1 <= len(key) <= 200
+                    and isinstance(value, str)
+                ):
+                    out.market_alert_sent[key] = value[:40]
         failures = data.get("update_failure_count", 0)
         if isinstance(failures, int) and not isinstance(failures, bool):
             out.update_failure_count = min(20, max(0, failures))
