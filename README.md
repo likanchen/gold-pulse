@@ -46,8 +46,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.13.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.13.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.14.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.14.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -240,10 +240,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.13.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.13.1.zip`（上述文件夹的压缩包）
+- `dist-portable-v1.14.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.14.0.zip`（上述文件夹的压缩包）
 - `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.13.1.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\GoldPulse-portable-v1.14.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
 - `dist\GoldPulse-Setup-v1.12.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。若因错误设置导致窗口不可见或点击穿透无法恢复，可在命令行运行 `GoldPulse.exe --reset-settings`：程序会先备份当前 `settings.json` 再恢复默认并正常启动。普通使用不需要这些参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试、打包，并构建安装器后执行静默安装/自检/卸载；打 `v*` tag 时 `release.yml` 自动构建、签名、验证安装器与**真实打包版 OTA 端到端更新**并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。所有 Actions 均锁定到 commit SHA；另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖。
@@ -326,13 +326,13 @@ gold-pulse/
 
 ## 更新记录
 
-### 未发布（开发中）
+### v1.14.0
 
 - **市场覆盖扩充**：新增 LBMA 黄金基准定价（场外/拍卖模型）、DGCX 黄金期货（含 2026-11-05 起 04:00–23:55 迪拜时段版本）和 HKGX 电子平台伦敦金（2026 年；2027 通知尚未发布，覆盖提醒会提示）。所有市场继续使用独立 JSON + RSA 签名和自动更新。
 - **状态条升级**：双行布局，显示各市场状态、最近开/休市倒计时、仅覆盖已接入市场与覆盖截止/数据更新日期；所有所选市场休市时压缩为“全部休市”；支持数据过期标签、LBMA“定价”、市场拖拽排序、完整/精简分别显示。
 - **详情与覆盖管理**：新增“市场开闭市详情…”窗口、“检查全球市场日历更新”菜单、覆盖 90/30 天/过期提醒、诊断中逐市场状态；新增发布前 `check_market_calendars.py` 覆盖检查。
 - **开闭市提醒**：设置中支持开关、提前 0/1/5/10/15/30 分钟、开市前/开市时/休市前/休市时；使用已选市场，复用提醒暂停/静音，持久化防重复。
-- **小体验**：至少保留一个显示市场；设置中心展示各市场覆盖截止与最近更新；提醒控件联动；版本号暂保持 v1.13.1。
+- **小体验**：至少保留一个显示市场；设置中心展示各市场覆盖截止与最近更新；提醒控件联动。测试总数 227。
 
 ### v1.13.1
 
