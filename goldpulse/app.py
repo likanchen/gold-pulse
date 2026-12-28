@@ -70,7 +70,13 @@ from .hotkeys import (
 )
 from .notify import show_windows_toast
 from .settings_actions import SettingsActionsMixin
-from .dialogs import AlertDialog, MarketDetailDialog, ReferenceParamsDialog, SettingsDialog
+from .dialogs import (
+    AlertDialog,
+    DataInfoDialog,
+    MarketDetailDialog,
+    ReferenceParamsDialog,
+    SettingsDialog,
+)
 from .market_calendar_dialog import MarketCalendarDialog
 from .diagnostics import export_diagnostics_bundle
 from .market import (
@@ -186,7 +192,7 @@ ABOUT_HTML = """
 休市/周末自动把轮询放慢到 30/60 秒，恢复交易、手动刷新或启用中的到价提醒会立即恢复较快的刷新。</p>
 <p><b>交易日口径</b>　前一自然日 20:00 夜盘开盘至当日 15:30 日盘收盘（周末、法定节假日休市）。
 内置上金所 2026–2027 年节假日休市日历（holidays.json，含节前无夜市日）；默认启动后及每日自动检查远端签名日历，
-也可在“参考设置”中手动导入或更新新日历，
+  也可在“市场与日历 → 数据与更新”中手动检查更新或从高级区导入本地日历，
 日历过期或无效会明确提示并出现在诊断信息中；超出日历且未更新时按行情 5 分钟未更新兜底。
 “交易日最高 / 最低”取该交易时段内快照与分时数据的价格极值。</p>
 <p><b>价格走势</b>　当日 20:00 → 次日 02:30、09:00 → 15:30 的分钟价格折线，
@@ -1138,18 +1144,18 @@ class GoldPulseController(
         if error:
             message = (
                 f"{error}。当前使用 {status['earliest']}–{status['latest']} 日历；"
-                "请在右键菜单 → 参考设置 中导入有效日历。"
+                "请在右键菜单 → 市场与日历 → 数据与更新 中导入有效日历。"
             )
         else:
             if expired:
                 message = (
                     f"当前休市日历只覆盖到 {status['latest']}，今天的休市无法再由日历判断。"
-                    "请在右键菜单 → 参考设置 → 更新休市日历，或检查自动更新是否已开启。"
+                    "请在右键菜单 → 市场与日历 → 数据与更新 中检查更新，或确认自动更新已开启。"
                 )
             else:
                 message = (
                     f"当前休市日历只覆盖到 {status['latest']}（还剩 {days_left} 天）。"
-                    "程序会继续自动检查已签名的新日历，也可在右键菜单 → 参考设置中手动更新。"
+                    "程序会继续自动检查已签名的新日历，也可在右键菜单 → 市场与日历 → 数据与更新中手动更新。"
                 )
         log.warning("休市日历提示: %s", message)
         if self.tray is not None:
@@ -1194,7 +1200,7 @@ class GoldPulseController(
         message = (
             "全球市场日历覆盖期不足："
             + "；".join(parts)
-            + "。请在右键菜单 → 参考设置 → 检查全球市场日历更新，或开启自动更新。"
+            + "。请在右键菜单 → 市场与日历 → 数据与更新 中检查更新，或开启自动更新。"
         )
         log.warning("全球市场日历覆盖提醒: %s", message)
         if self.tray is not None:
@@ -1717,7 +1723,12 @@ class GoldPulseController(
         )
 
     def _on_market_calendar_center_triggered(self) -> None:
-        dialog = MarketCalendarDialog(self.window, self.settings)
+        dialog = MarketCalendarDialog(
+            self.window,
+            self.settings,
+            on_check=self._start_unified_calendar_check,
+            is_checking=self._calendar_center_check_active,
+        )
         if int(dialog.exec()) != 1:
             return
         values = dialog.values()
@@ -1829,6 +1840,13 @@ class GoldPulseController(
                 str(status.get("latest") or ""),
             ),
             markets,
+        )
+
+    def _calendar_center_check_active(self) -> bool:
+        return bool(
+            getattr(self, "_calendar_center_checking", False)
+            or getattr(self, "_calendar_checking", False)
+            or getattr(self, "_market_calendar_checking", False)
         )
 
     def _start_unified_calendar_check(self) -> None:
@@ -1984,16 +2002,11 @@ class GoldPulseController(
         self._sync_menu_checks()
 
     def _show_about(self) -> None:
-        box = QMessageBox(self.window)
-        box.setWindowTitle("数据说明")
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(ABOUT_HTML + self._diagnostics_html())
-        box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        copy_button = box.addButton("复制诊断信息", QMessageBox.ButtonRole.ActionRole)
-        box.exec()
-        if box.clickedButton() is copy_button:
-            self._on_copy_diagnostics()
+        dialog = DataInfoDialog(
+            self.window, ABOUT_HTML + self._diagnostics_html()
+        )
+        dialog.copy_requested.connect(self._on_copy_diagnostics)
+        dialog.exec()
 
     def _on_copy_diagnostics(self) -> None:
         text = self._format_diagnostics()

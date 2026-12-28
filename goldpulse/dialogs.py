@@ -8,6 +8,7 @@ from datetime import date
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +45,48 @@ from .updater import UpdateInfo
 
 class ProxyProbeBridge(QObject):
     finished = Signal(bool, str)
+
+
+class DataInfoDialog(QDialog):
+    """Scrollable data explanation with always-visible close/copy actions."""
+
+    copy_requested = Signal()
+
+    def __init__(self, parent=None, html: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle("数据说明")
+        self.setModal(True)
+        self.setMinimumSize(420, 280)
+        self.resize(760, 620)
+        screen = parent.screen() if parent is not None and hasattr(parent, "screen") else None
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(
+                max(420, min(760, available.width() - 80)),
+                max(280, min(620, available.height() - 120)),
+            )
+        layout = QVBoxLayout(self)
+        self.browser = QTextBrowser(self)
+        self.browser.setOpenExternalLinks(True)
+        self.browser.setHtml(html)
+        layout.addWidget(self.browser, 1)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Close, self
+        )
+        self.copy_button = buttons.addButton(
+            "复制诊断信息", QDialogButtonBox.ButtonRole.ActionRole
+        )
+        self.close_button = buttons.button(QDialogButtonBox.StandardButton.Close)
+        self.copy_button.clicked.connect(self.copy_requested.emit)
+        buttons.rejected.connect(self.reject)
+        buttons.clicked.connect(self._on_button_clicked)
+        layout.addWidget(buttons)
+
+    def _on_button_clicked(self, button) -> None:
+        if button is self.close_button:
+            self.reject()
 
 
 def _make_price_spin(

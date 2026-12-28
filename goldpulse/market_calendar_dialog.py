@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -33,10 +33,19 @@ from .trading_calendar import calendar_status
 class MarketCalendarDialog(QDialog):
     """One place for display, reminders, data updates and calendar notes."""
 
-    def __init__(self, parent=None, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        parent=None,
+        settings: Settings | None = None,
+        *,
+        on_check=None,
+        is_checking=None,
+    ) -> None:
         super().__init__(parent)
         settings = settings or Settings()
         self._settings = settings
+        self._on_check = on_check
+        self._is_checking = is_checking
         self.check_requested = False
         self.import_sge_requested = False
         self.restore_sge_requested = False
@@ -216,15 +225,8 @@ class MarketCalendarDialog(QDialog):
         )
         self.market_table.setFixedHeight(190)
         self.market_table.horizontalHeader().setStretchLastSection(True)
-        rows = self._market_rows()
-        self.market_table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            for column, text in enumerate(row):
-                self.market_table.setItem(
-                    row_index, column, QTableWidgetItem(text)
-                )
-        self.market_table.resizeColumnsToContents()
         layout.addWidget(self.market_table)
+        self._refresh_market_table()
 
         action_row = QHBoxLayout()
         self.check_now_button = QPushButton("立即检查全部日历更新")
@@ -235,6 +237,12 @@ class MarketCalendarDialog(QDialog):
         layout.addLayout(action_row)
         self.check_now_button.clicked.connect(self._request_check)
         self.details_button.clicked.connect(self._open_details)
+        self.check_status_label = QLabel("尚未检查")
+        self.check_status_label.setWordWrap(True)
+        layout.addWidget(self.check_status_label)
+        self._check_timer = QTimer(self)
+        self._check_timer.setInterval(300)
+        self._check_timer.timeout.connect(self._poll_check)
 
         sge_status = calendar_status()
         self.sge_label = QLabel(
@@ -389,8 +397,37 @@ class MarketCalendarDialog(QDialog):
             checkbox.setEnabled(enabled)
 
     def _request_check(self) -> None:
-        self.check_requested = True
-        self.accept()
+        if self._is_checking is not None and self._is_checking():
+            self.check_status_label.setText("正在检查全部日历更新…")
+            self._check_timer.start()
+            return
+        if not callable(self._on_check):
+            self.check_status_label.setText("当前未连接日历检查器。")
+            return
+        self._on_check()
+        self.check_status_label.setText(
+            "正在检查全部日历更新…（页面保持打开，完成后会提示结果）"
+        )
+        self._check_timer.start()
+
+    def _poll_check(self) -> None:
+        if self._is_checking is not None and self._is_checking():
+            return
+        self._check_timer.stop()
+        self._refresh_market_table()
+        self.check_status_label.setText("检查完成；请查看结果提示。")
+
+    def _refresh_market_table(self) -> None:
+        rows = self._market_rows()
+        self.market_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column, text in enumerate(row):
+                self.market_table.setItem(
+                    row_index, column, QTableWidgetItem(text)
+                )
+        self.market_table.resizeColumnsToContents()
+        if hasattr(self, "market_coverage_label"):
+            self.market_coverage_label.setText(self._market_coverage_summary())
 
     def _open_details(self) -> None:
         dialog = MarketDetailDialog(self)

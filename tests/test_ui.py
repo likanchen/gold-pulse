@@ -190,7 +190,7 @@ class FakeMarketCalendarDialog:
     import_sge_requested = False
     restore_sge_requested = False
 
-    def __init__(self, parent, settings) -> None:
+    def __init__(self, parent, settings, **kwargs) -> None:
         self.parent = parent
         self.settings = settings
 
@@ -1309,6 +1309,33 @@ class UiTests(unittest.TestCase):
         except Exception:
             pass
 
+    def test_data_info_dialog_is_scrollable_and_closable(self):
+        from goldpulse.dialogs import DataInfoDialog
+
+        dialog = DataInfoDialog(None, "<p>" + ("很长的数据说明 " * 20000) + "</p>")
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        self.app.processEvents()
+        self.assertIsNotNone(dialog.close_button)
+        self.assertTrue(dialog.close_button.isVisible())
+        self.assertGreater(dialog.browser.verticalScrollBar().maximum(), 0)
+        dialog.close_button.click()
+        self.app.processEvents()
+        self.assertFalse(dialog.isVisible())
+
+    def test_show_about_uses_scrollable_data_dialog(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.DataInfoDialog") as dialog_cls:
+            ctrl._show_about()
+        dialog_cls.assert_called_once()
+        args = dialog_cls.call_args.args
+        self.assertIs(args[0], ctrl.window)
+        self.assertIn("当前状态", args[1])
+        dialog_cls.return_value.copy_requested.connect.assert_called_once_with(
+            ctrl._on_copy_diagnostics
+        )
+        dialog_cls.return_value.exec.assert_called_once()
+
     def test_export_diagnostics_bundle_handler(self):
         ctrl = self.controller
         target = Path(self._tmp.name) / "diagnostics.zip"
@@ -1923,6 +1950,40 @@ class UiTests(unittest.TestCase):
         self.assertEqual(
             card.height(), GHOST_H - GHOST_STRIP_EXTRA
         )
+
+    def test_market_calendar_dialog_check_keeps_dialog_open(self):
+        from goldpulse.market_calendar_dialog import MarketCalendarDialog
+
+        state = {"checking": False}
+        calls: list[int] = []
+
+        def on_check() -> None:
+            calls.append(1)
+            state["checking"] = True
+
+        dialog = MarketCalendarDialog(
+            None,
+            Settings(),
+            on_check=on_check,
+            is_checking=lambda: state["checking"],
+        )
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        self.app.processEvents()
+        dialog.check_now_button.click()
+        self.app.processEvents()
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(calls, [1])
+        self.assertIn("正在检查", dialog.check_status_label.text())
+        state["checking"] = False
+        deadline = time.time() + 2.0
+        while "检查完成" not in dialog.check_status_label.text() and time.time() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIn("检查完成", dialog.check_status_label.text())
+        self.assertTrue(dialog.isVisible())
+        dialog.reject()
+        self.app.processEvents()
 
     def test_market_status_strip_embedded_in_card_and_ghost_mode(self):
         ctrl = self.controller
