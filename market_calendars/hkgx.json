@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "id": "hkgx",
+  "display_order": 60,
+  "kind": "exchange",
+  "name": "香港黄金交易所（HKGX）电子平台伦敦金",
+  "exchange": "Hong Kong Gold Exchange",
+  "country": "HK",
+  "timezone": {
+    "name": "Asia/Hong_Kong",
+    "rule": "fixed",
+    "standard_offset_minutes": 480
+  },
+  "coverage": ["2026-01-01", "2026-12-31"],
+  "updated_at": "2026-12-28",
+  "source": "HKGX 电子交易平台交易时间与 2026 年电子市场交易时间调整公告",
+  "source_urls": [
+    "https://hkgx.com.hk/hk/marketdata/gtp",
+    "https://hkgx.com.hk/hk/media/notice",
+    "https://hkgx.com.hk/hk/media/notice/2436125406136453318",
+    "https://hkgx.com.hk/hk/media/marketinformation/4010118149313938538",
+    "https://hkgx.com.hk/hk/media/notice/8513762818139770417",
+    "https://hkgx.com.hk/hk/media/marketinformation/2617131738078726325",
+    "https://hkgx.com.hk/hk/media/marketinformation/3093371238831181776",
+    "https://hkgx.com.hk/hk/media/notice/1621266307813752904",
+    "https://hkgx.com.hk/hk/media/marketinformation/2027234203221642842"
+  ],
+  "notes": "仅覆盖 HKGX 电子交易平台的伦敦金/银（Loco London）交易，不包含公开喊价市场、人民币公斤金条、香港白银及 999.9 金等产品（这些产品另按香港公众假期休市）。自 2025-07-14 起为 23 小时交易：工作日美国夏令时 06:00–次日 05:00 HKT，美国标准时 07:00–次日 06:00 HKT。2026 年例外含 1 月 1 日、4 月 3 日、12 月 25 日休市及美国假期提前收盘；2026 年 2 月 16 日、5 月 1 日等只影响其他产品或公开喊价市场，Loco London 如常。HKGX 2027 年其余假期通知尚未发布，因此 2027 年不在本文件覆盖范围，需后续更新。",
+  "weekly": {
+    "sun": [],
+    "mon": [
+      {
+        "id": "london",
+        "label": "伦敦金电子交易",
+        "open": "07:00",
+        "close": "06:00",
+        "open_us_dst": "06:00",
+        "close_us_dst": "05:00"
+      }
+    ],
+    "tue": [
+      {
+        "id": "london",
+        "label": "伦敦金电子交易",
+        "open": "07:00",
+        "close": "06:00",
+        "open_us_dst": "06:00",
+        "close_us_dst": "05:00"
+      }
+    ],
+    "wed": [
+      {
+        "id": "london",
+        "label": "伦敦金电子交易",
+        "open": "07:00",
+        "close": "06:00",
+        "open_us_dst": "06:00",
+        "close_us_dst": "05:00"
+      }
+    ],
+    "thu": [
+      {
+        "id": "london",
+        "label": "伦敦金电子交易",
+        "open": "07:00",
+        "close": "06:00",
+        "open_us_dst": "06:00",
+        "close_us_dst": "05:00"
+      }
+    ],
+    "fri": [
+      {
+        "id": "london",
+        "label": "伦敦金电子交易",
+        "open": "07:00",
+        "close": "06:00",
+        "open_us_dst": "06:00",
+        "close_us_dst": "05:00"
+      }
+    ],
+    "sat": []
+  },
+  "exceptions": {
+    "2026-01-01": {"name": "一月一日假期", "closed": true},
+    "2026-01-19": {
+      "name": "美国马丁·路德·金纪念日（提前休市）",
+      "session_overrides": {"london": {"close": "03:30"}}
+    },
+    "2026-02-16": {
+      "name": "美国总统纪念日（提前休市）",
+      "session_overrides": {"london": {"close": "03:30"}}
+    },
+    "2026-04-03": {"name": "耶稣受难节", "closed": true},
+    "2026-05-25": {
+      "name": "美国阵亡将士纪念日（提前休市）",
+      "session_overrides": {"london": {"close": "02:30"}}
+    },
+    "2026-06-19": {
+      "name": "端午节及美国六月节（提前休市）",
+      "session_overrides": {"london": {"close": "02:30"}}
+    },
+    "2026-07-03": {
+      "name": "美国独立纪念日（提前休市）",
+      "session_overrides": {"london": {"close": "02:30"}}
+    },
+    "2026-09-07": {
+      "name": "美国劳动节（提前休市）",
+      "session_overrides": {"london": {"close": "02:30"}}
+    },
+    "2026-11-26": {
+      "name": "美国感恩节（提前休市）",
+      "session_overrides": {"london": {"close": "03:30"}}
+    },
+    "2026-11-27": {
+      "name": "美国感恩节翌日（提前休市）",
+      "session_overrides": {"london": {"close": "03:45"}}
+    },
+    "2026-12-24": {
+      "name": "圣诞节前夕（提前休市）",
+      "session_overrides": {"london": {"close": "02:45"}}
+    },
+    "2026-12-25": {"name": "圣诞节", "closed": true}
+  }
+}

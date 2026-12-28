@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "lbma",
+  "display_order": 15,
+  "kind": "benchmark",
+  "name": "伦敦金银市场协会（LBMA）黄金基准价",
+  "exchange": "LBMA / ICE Benchmark Administration",
+  "country": "GB",
+  "timezone": {
+    "name": "Europe/London",
+    "rule": "eu",
+    "standard_offset_minutes": 0,
+    "dst_offset_minutes": 60
+  },
+  "coverage": ["2026-01-01", "2027-12-31"],
+  "updated_at": "2026-12-28",
+  "source": "LBMA Gold Price Holiday Calendar 2026 and 2027 (ICE Benchmark Administration)",
+  "source_urls": [
+    "https://www.ice.com/publicdocs/Gold_Holiday_Calendar_2026.pdf",
+    "https://www.ice.com/publicdocs/Gold_Holiday_Calendar_2027.pdf",
+    "https://www.lbma.org.uk/prices-and-data/about-the-lbma-gold-price"
+  ],
+  "notes": "LBMA Gold Price 是场外/基准定价市场，不存在交易所统一开闭市；状态表示定价日/休市，不代表整个伦敦 OTC 市场关闭。工作日伦敦时间 10:30（上午）与 15:00（下午）定价拍卖；12 月 24 日、31 日仅上午拍卖。",
+  "auction_days": ["mon", "tue", "wed", "thu", "fri"],
+  "auction_times": [
+    {"id": "am", "label": "上午定价", "time": "10:30"},
+    {"id": "pm", "label": "下午定价", "time": "15:00"}
+  ],
+  "exceptions": {
+    "2026-01-01": {"name": "New Year's Day", "closed": true},
+    "2026-04-03": {"name": "Good Friday", "closed": true},
+    "2026-04-06": {"name": "Easter Monday", "closed": true},
+    "2026-05-04": {"name": "Early May Bank Holiday", "closed": true},
+    "2026-05-25": {"name": "Spring Bank Holiday", "closed": true},
+    "2026-08-31": {"name": "Summer Bank Holiday", "closed": true},
+    "2026-12-24": {"name": "Christmas Eve", "closed_sessions": ["pm"]},
+    "2026-12-25": {"name": "Christmas Day", "closed": true},
+    "2026-12-28": {"name": "Boxing Day (substitute day)", "closed": true},
+    "2026-12-31": {"name": "New Year's Eve", "closed_sessions": ["pm"]},
+    "2027-01-01": {"name": "New Year's Day", "closed": true},
+    "2027-03-26": {"name": "Good Friday", "closed": true},
+    "2027-03-29": {"name": "Easter Monday", "closed": true},
+    "2027-05-03": {"name": "Early May Bank Holiday", "closed": true},
+    "2027-05-31": {"name": "Spring Bank Holiday", "closed": true},
+    "2027-08-30": {"name": "Summer Bank Holiday", "closed": true},
+    "2027-12-24": {"name": "Christmas Eve", "closed_sessions": ["pm"]},
+    "2027-12-27": {"name": "Christmas Day (substitute day)", "closed": true},
+    "2027-12-28": {"name": "Boxing Day (substitute day)", "closed": true},
+    "2027-12-31": {"name": "New Year's Eve", "closed_sessions": ["pm"]}
+  }
+}

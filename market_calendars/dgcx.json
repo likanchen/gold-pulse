@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "id": "dgcx",
+  "display_order": 50,
+  "kind": "exchange",
+  "name": "迪拜黄金与商品交易所（DGCX）黄金期货",
+  "exchange": "Dubai Gold & Commodities Exchange",
+  "country": "AE",
+  "timezone": {
+    "name": "Asia/Dubai",
+    "rule": "fixed",
+    "standard_offset_minutes": 240
+  },
+  "coverage": ["2026-01-01", "2027-12-31"],
+  "updated_at": "2026-12-28",
+  "source": "DGCX Gold Futures contract specifications, Exchange Holidays, TRDG-2024-003, TRDG-2026-005 and TRDG-2026-040",
+  "source_urls": [
+    "https://www.dgcx.ae/products/gold-futures",
+    "https://www.dgcx.ae/dgcx/exchange-holidays",
+    "https://www.dgcx.ae/download_file/6257/808",
+    "https://www.dgcx.ae/download_file/5771/808",
+    "https://www.dgcx.ae/application/files/7017/0679/6513/TRDG-2024-003.pdf"
+  ],
+  "notes": "仅覆盖 DGCX Gold Futures（DG）。交易时段为迪拜时间：2026-01-01 至 2026-11-04 为 07:00–23:55；自 2026-11-05 起按 TRDG-2026-040 调整为 04:00–23:55。固定交易假日为 2026-01-01、2026-04-03、2026-12-25、2027-01-01、2027-03-26；2027-12-25 为周六。UAE 临时宣布的交易/结算假日和其他黄金合约（Spot Gold T0、Gold Perpetual Spot 等）的休市不在此文件内，需以 DGCX 公告补充。",
+  "weekly": {
+    "sun": [],
+    "mon": [{"id": "continuous", "label": "连续交易", "open": "07:00", "close": "23:55"}],
+    "tue": [{"id": "continuous", "label": "连续交易", "open": "07:00", "close": "23:55"}],
+    "wed": [{"id": "continuous", "label": "连续交易", "open": "07:00", "close": "23:55"}],
+    "thu": [{"id": "continuous", "label": "连续交易", "open": "07:00", "close": "23:55"}],
+    "fri": [{"id": "continuous", "label": "连续交易", "open": "07:00", "close": "23:55"}],
+    "sat": []
+  },
+  "schedule_versions": [
+    {
+      "effective_from": "2026-11-05",
+      "weekly": {
+        "sun": [],
+        "mon": [{"id": "continuous", "label": "连续交易", "open": "04:00", "close": "23:55"}],
+        "tue": [{"id": "continuous", "label": "连续交易", "open": "04:00", "close": "23:55"}],
+        "wed": [{"id": "continuous", "label": "连续交易", "open": "04:00", "close": "23:55"}],
+        "thu": [{"id": "continuous", "label": "连续交易", "open": "04:00", "close": "23:55"}],
+        "fri": [{"id": "continuous", "label": "连续交易", "open": "04:00", "close": "23:55"}],
+        "sat": []
+      }
+    }
+  ],
+  "exceptions": {
+    "2026-01-01": {"name": "New Year's Day", "closed": true},
+    "2026-04-03": {"name": "Good Friday", "closed": true},
+    "2026-12-25": {"name": "Christmas Day", "closed": true},
+    "2027-01-01": {"name": "New Year's Day", "closed": true},
+    "2027-03-26": {"name": "Good Friday", "closed": true},
+    "2027-12-25": {"name": "Christmas Day", "closed": true}
+  }
+}
