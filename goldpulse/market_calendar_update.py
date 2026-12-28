@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 
 REMOTE_MARKET_CALENDAR_BASE = (
     "https://raw.githubusercontent.com/likanchen/gold-pulse/"
-    "main/goldpulse/market_calendars/"
+    "calendar-data/market_calendars/"
 )
 TRUSTED_MARKET_CALENDAR_PREFIX = (
     "https://raw.githubusercontent.com/likanchen/gold-pulse/"
@@ -304,10 +304,11 @@ class MarketCalendarUpdateMixin:
                     names.append(market_id)
             message = "已自动更新：" + "、".join(names)
             log.info("全球市场日历已自动更新: %s", ", ".join(updated))
-            if self._market_calendar_check_silent:
-                self._notify("全球市场日历已自动更新", message)
-            else:
-                self._show_info("全球市场日历已更新", message)
+            if not getattr(self, "_suppress_calendar_notifications", False):
+                if self._market_calendar_check_silent:
+                    self._notify("全球市场日历已自动更新", message)
+                else:
+                    self._show_info("全球市场日历已更新", message)
         self.settings.market_calendar_etags = etags
         failures = int(self.settings.market_calendar_failure_count or 0)
         if error_map:
@@ -333,7 +334,9 @@ class MarketCalendarUpdateMixin:
             )
         self._save_settings()
         self._sync_menu_checks()
-        if not self._market_calendar_check_silent:
+        if not self._market_calendar_check_silent and not getattr(
+            self, "_suppress_calendar_notifications", False
+        ):
             if error_map:
                 self._notify(
                     "检查全球市场日历失败",
@@ -368,5 +371,7 @@ class MarketCalendarUpdateMixin:
         self._save_settings()
         self._sync_menu_checks()
         log.warning("检查全球市场日历失败: %s", message)
-        if not self._market_calendar_check_silent:
+        if not self._market_calendar_check_silent and not getattr(
+            self, "_suppress_calendar_notifications", False
+        ):
             self._notify("检查全球市场日历失败", str(message))

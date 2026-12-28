@@ -27,7 +27,7 @@ from .updater import verify_data_signature
 log = logging.getLogger(__name__)
 
 REMOTE_CALENDAR_URL = (
-    "https://raw.githubusercontent.com/likanchen/gold-pulse/main/goldpulse/holidays.json"
+    "https://raw.githubusercontent.com/likanchen/gold-pulse/calendar-data/holidays.json"
 )
 TRUSTED_CALENDAR_PREFIX = (
     "https://raw.githubusercontent.com/likanchen/gold-pulse/"
@@ -268,10 +268,11 @@ class CalendarUpdateMixin:
             f"已自动更新至 {status['earliest']} 至 {status['latest']}"
             f"（{status['source']}），RSA 签名校验通过。"
         )
-        if self._calendar_check_silent:
-            self._notify("休市日历已自动更新", message)
-        else:
-            self._show_info("休市日历已更新", message)
+        if not getattr(self, "_suppress_calendar_notifications", False):
+            if self._calendar_check_silent:
+                self._notify("休市日历已自动更新", message)
+            else:
+                self._show_info("休市日历已更新", message)
 
     def _on_calendar_check_failed(self, message: str) -> None:
         self._calendar_checking = False
@@ -290,7 +291,9 @@ class CalendarUpdateMixin:
         self._save_settings()
         self._sync_menu_checks()
         log.warning("检查休市日历失败: %s", message)
-        if not self._calendar_check_silent:
+        if not self._calendar_check_silent and not getattr(
+            self, "_suppress_calendar_notifications", False
+        ):
             self._notify("检查休市日历失败", str(message))
 
     def _apply_remote_calendar_text(self, text: str) -> dict[str, Any]:

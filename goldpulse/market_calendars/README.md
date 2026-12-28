@@ -70,10 +70,10 @@ print(status.status, status.session_id, status.next_change)
 1. 每年官方日历发布后，更新对应市场文件并修改 `updated_at`、`coverage` 和必要的 `schedule_versions`。
 2. 新增市场时新建 JSON，不修改其他市场文件；`validate_market_calendars()` 会校验 ID、时区、会话引用、日期覆盖与例外日期。
 3. 交易所临时调整（CME 临时收盘时间、JPX 演练停市、DGCX/HKGX 假期通知等）需补充 `exceptions` 并注明来源；MCX 的穆胡拉特/特别交易时段尚未建模，发布前应核对。
-4. 修改任何 JSON 后运行 `py -3 tools/sign_market_calendars.py --key <私钥.pem>` 生成/更新对应 `.sig`（签名覆盖 UTF-8、LF 规范化文本），再提交 JSON 与 `.sig`。
-5. 发布前运行 `py -3 tools/check_market_calendars.py --min-days 365`，确保每个市场至少覆盖未来 365 天；当前 HKGX 覆盖至 2026-12-31，在 2027 通知发布前该检查会返回失败，这是有意设置的发布门槛。
-6. 程序默认启动后及每 24 小时按 ETag 检查远端同名文件；验签、schema 校验通过且远端 `updated_at` 更晚时写入 `%APPDATA%\GoldPulse\market_calendars\<id>.json` 并应用。覆盖文件优先级高于随包文件；无效覆盖会回退内置。自动更新失败按 30 分钟起退避（最长 6 小时）。
-7. 上述自动更新仍依赖维护者在每年官方公告或临时变更后人工更新并签名，不是零维护；每年/每次发布前应执行覆盖检查并核对各官方来源。
+4. 自动发布工作流 `.github/workflows/calendar-data.yml` 每周运行 `tools/calendar_data_bot.py`，从以下来源生成新一年数据、校验并通过 `UPDATE_SIGNING_KEY` 签名，然后推送到独立 `calendar-data` 分支：SGE ← holiday-cn（国务院节假日安排镜像）；LBMA ← 英国银行假日与半日拍卖规则；DGCX ← 固定假日与复活节规则；OSE ← JPX 节假日交易表；MCX ← Geojit 公开镜像的 MCX 假日表。只有对应年份的源已发布时才会扩展，不会猜测。
+5. COMEX 和 HKGX 目前没有稳定可解析的自动适配器（HKGX 2027 年通知尚未发布，HKGX 通知入口为动态页面）；它们仍由维护者发布，365 天覆盖检查发现不足时工作流会自动创建/保持 GitHub Issue。`tools/check_market_calendars.py --min-days 365` 用于本地或发布前人工核对；当前 HKGX 仍覆盖至 2026-12-31，因此该检查会报错，这是有意设置的发布门槛。
+6. 若本地手动修改 JSON，仍可用 `py -3 tools/sign_market_calendars.py --key <私钥.pem>` 生成 `.sig`。应用端从 `calendar-data` 分支读取已签名 JSON/.sig；验签、schema 校验通过且远端 `updated_at` 更晚时写入 `%APPDATA%\GoldPulse\market_calendars\<id>.json` 并应用。无效覆盖回退内置；自动更新失败按 30 分钟起退避（最长 6 小时）。
+7. 仓库内 `goldpulse/market_calendars/*.json` 是随应用版本内置的快照，`calendar-data` 分支是运行时远端数据源；自动发布器只提交数据分支。自动更新仍不能保证零人工维护：来源改版、COMEX/HKGX 特殊公告或覆盖不足时，Issue 会要求维护者补充适配器或数据。
 
 ## 已知限制
 

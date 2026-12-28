@@ -8,19 +8,15 @@ from datetime import date
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -41,7 +37,7 @@ from .global_markets import (
 )
 from .market import BEIJING_TZ
 from .market_status_ui import MARKET_SHORT_NAMES
-from .settings import ALLOWED_INTERVALS, ALLOWED_MARKET_ALERT_LEAD, Settings
+from .settings import ALLOWED_INTERVALS, Settings
 from .updater import UpdateInfo
 
 
@@ -419,110 +415,6 @@ class SettingsDialog(QDialog):
         self.offhours_check.setChecked(bool(settings.offhours_reference))
         form.addRow("参考估算", self.offhours_check)
 
-        self.market_status_check = QCheckBox("显示全球市场开闭市")
-        self.market_status_check.setChecked(bool(settings.market_status_enabled))
-        self.market_status_check.setToolTip(
-            "只显示已接入市场并标注“仅接入”；数据过期会显示数据过期。"
-        )
-        form.addRow("市场开闭市", self.market_status_check)
-
-        self.market_list = QListWidget()
-        self.market_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.market_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self.market_list.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
-        )
-        self.market_list.setFixedHeight(128)
-        self.market_list.setToolTip("勾选要显示的市场；拖动条目可调整显示顺序")
-        selected_markets = set(settings.market_status_markets)
-        infos = list_markets()
-        ordered_market_ids: list[str] = []
-        for market_id in settings.market_status_markets:
-            if any(str(item.get("id")) == market_id for item in infos):
-                if market_id not in ordered_market_ids:
-                    ordered_market_ids.append(market_id)
-        for info in infos:
-            market_id = str(info.get("id") or "")
-            if not market_id or market_id in ordered_market_ids:
-                continue
-            ordered_market_ids.append(market_id)
-        for market_id in ordered_market_ids:
-            item = QListWidgetItem(
-                MARKET_SHORT_NAMES.get(market_id, market_id)
-            )
-            item.setData(Qt.ItemDataRole.UserRole, market_id)
-            item.setFlags(
-                item.flags()
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsDragEnabled
-            )
-            item.setCheckState(
-                Qt.CheckState.Checked
-                if market_id in selected_markets
-                else Qt.CheckState.Unchecked
-            )
-            self.market_list.addItem(item)
-        form.addRow("显示市场", self.market_list)
-
-        market_mode_row = QWidget()
-        market_mode_layout = QHBoxLayout(market_mode_row)
-        market_mode_layout.setContentsMargins(0, 0, 0, 0)
-        self.market_full_check = QCheckBox("完整卡片显示")
-        self.market_full_check.setChecked(bool(settings.market_status_show_full))
-        self.market_minimal_check = QCheckBox("精简模式显示")
-        self.market_minimal_check.setChecked(
-            bool(settings.market_status_show_minimal)
-        )
-        market_mode_layout.addWidget(self.market_full_check)
-        market_mode_layout.addWidget(self.market_minimal_check)
-        market_mode_layout.addStretch(1)
-        form.addRow("显示模式", market_mode_row)
-
-        self.market_alert_check = QCheckBox("开闭市提醒（仅用上方已选市场）")
-        self.market_alert_check.setChecked(bool(settings.market_alerts_enabled))
-        form.addRow("市场提醒", self.market_alert_check)
-
-        self.market_alert_lead_combo = QComboBox()
-        for minutes in ALLOWED_MARKET_ALERT_LEAD:
-            self.market_alert_lead_combo.addItem(
-                "不提前" if minutes == 0 else f"{minutes} 分钟", minutes
-            )
-        lead_index = self.market_alert_lead_combo.findData(
-            settings.market_alert_lead_minutes
-        )
-        self.market_alert_lead_combo.setCurrentIndex(max(0, lead_index))
-        form.addRow("提前提醒", self.market_alert_lead_combo)
-
-        alert_events_box = QWidget()
-        alert_events_layout = QGridLayout(alert_events_box)
-        alert_events_layout.setContentsMargins(0, 0, 0, 0)
-        alert_events_layout.setHorizontalSpacing(14)
-        alert_events_layout.setVerticalSpacing(4)
-        self.market_alert_event_checks: dict[str, QCheckBox] = {}
-        event_labels = (
-            ("before_open", "开市前"),
-            ("open", "开市时"),
-            ("before_close", "休市前"),
-            ("close", "休市时"),
-        )
-        for index, (event_key, label) in enumerate(event_labels):
-            checkbox = QCheckBox(label)
-            checkbox.setChecked(event_key in settings.market_alert_events)
-            self.market_alert_event_checks[event_key] = checkbox
-            alert_events_layout.addWidget(checkbox, index // 2, index % 2)
-        form.addRow("提醒时点", alert_events_box)
-        self.market_alert_check.toggled.connect(
-            self._sync_market_alert_controls
-        )
-        self.market_alert_lead_combo.currentIndexChanged.connect(
-            self._sync_market_alert_controls
-        )
-        self.market_status_check.toggled.connect(
-            self._sync_market_checkboxes_enabled
-        )
-        self._sync_market_checkboxes_enabled(self.market_status_check.isChecked())
-        self._sync_market_alert_controls()
-
         self.auto_update_check = QCheckBox("启动时自动检查更新")
         self.auto_update_check.setChecked(bool(settings.auto_check_updates))
         form.addRow("自动更新", self.auto_update_check)
@@ -547,18 +439,6 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setStyleSheet("color: #98A39E;")
         layout.addWidget(note)
-        market_note = QLabel(
-            "开闭市状态只显示已接入市场，未接入市场不会出现；市场提示与提醒时间为北京时间。"
-            "开闭市提醒沿用“提醒检查/静音”的暂停和静音设置；LBMA 场外定价不参与开闭市提醒。"
-        )
-        market_note.setWordWrap(True)
-        market_note.setStyleSheet("color: #98A39E;")
-        layout.addWidget(market_note)
-        coverage_summary = self._market_coverage_summary()
-        self.market_coverage_label = QLabel(coverage_summary)
-        self.market_coverage_label.setWordWrap(True)
-        self.market_coverage_label.setStyleSheet("color: #98A39E;")
-        layout.addWidget(self.market_coverage_label)
         self.proxy_test_result: tuple[bool, str] | None = None
         self.proxy_result_label = QLabel("")
         self.proxy_result_label.setWordWrap(True)
@@ -585,65 +465,8 @@ class SettingsDialog(QDialog):
             "autostart": self.autostart_check.isChecked(),
             "offhours_reference": self.offhours_check.isChecked(),
             "auto_check_updates": self.auto_update_check.isChecked(),
-            "market_status_enabled": self.market_status_check.isChecked(),
-            "market_status_markets": self._selected_market_ids(),
-            "market_status_show_full": self.market_full_check.isChecked(),
-            "market_status_show_minimal": self.market_minimal_check.isChecked(),
-            "market_alerts_enabled": self.market_alert_check.isChecked(),
-            "market_alert_lead_minutes": int(
-                self.market_alert_lead_combo.currentData() or 0
-            ),
-            "market_alert_events": [
-                event_key
-                for event_key, checkbox in self.market_alert_event_checks.items()
-                if checkbox.isChecked()
-            ],
             "proxy_url": self.proxy_edit.text().strip(),
         }
-
-    def _selected_market_ids(self) -> list[str]:
-        selected: list[str] = []
-        for index in range(self.market_list.count()):
-            item = self.market_list.item(index)
-            if item.checkState() == Qt.CheckState.Checked:
-                selected.append(str(item.data(Qt.ItemDataRole.UserRole) or ""))
-        return [market_id for market_id in selected if market_id]
-
-    def _market_coverage_summary(self) -> str:
-        try:
-            infos = list_markets()
-        except Exception:  # noqa: BLE001
-            return "全球市场日历读取失败，请检查市场数据文件。"
-        if not infos:
-            return "尚未接入全球市场日历。"
-        by_coverage: dict[str, list[str]] = {}
-        for info in infos:
-            coverage = info.get("coverage", ["", ""])
-            if isinstance(coverage, list) and len(coverage) == 2:
-                by_coverage.setdefault(str(coverage[1]), []).append(
-                    str(info.get("id") or "")
-                )
-        coverage_parts = [
-            f"{end}（{', '.join(ids)}）" for end, ids in sorted(by_coverage.items())
-        ]
-        updated = max(str(info.get("updated_at") or "") for info in infos)
-        return (
-            f"已接入 {len(infos)} 个市场；覆盖截止：{'；'.join(coverage_parts)}；"
-            f"数据最近更新：{updated or '未记录'}。"
-            "可在右键菜单 → 参考设置 → 检查全球市场日历更新。"
-        )
-
-    def _sync_market_checkboxes_enabled(self, checked: bool) -> None:
-        enabled = bool(checked)
-        self.market_list.setEnabled(enabled)
-        self.market_full_check.setEnabled(enabled)
-        self.market_minimal_check.setEnabled(enabled)
-
-    def _sync_market_alert_controls(self, *_args) -> None:
-        enabled = self.market_alert_check.isChecked()
-        self.market_alert_lead_combo.setEnabled(enabled)
-        for checkbox in self.market_alert_event_checks.values():
-            checkbox.setEnabled(enabled)
 
     def _on_proxy_test_clicked(self) -> None:
         self.proxy_test_btn.setEnabled(False)

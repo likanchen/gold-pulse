@@ -184,6 +184,23 @@ class FakeSettingsDialog:
         return dict(self.values_to_return)
 
 
+class FakeMarketCalendarDialog:
+    values_to_return: dict = {}
+    check_requested = False
+    import_sge_requested = False
+    restore_sge_requested = False
+
+    def __init__(self, parent, settings) -> None:
+        self.parent = parent
+        self.settings = settings
+
+    def exec(self) -> int:
+        return 1
+
+    def values(self) -> dict:
+        return dict(self.values_to_return)
+
+
 SAMPLE_UPDATE = UpdateInfo(
     tag="v2.0.0",
     version="2.0.0",
@@ -1797,7 +1814,9 @@ class UiTests(unittest.TestCase):
         strip.set_markets(["sge", "comex", "ose", "mcx"])
 
     def test_settings_dialog_market_status_controls(self):
-        from goldpulse.dialogs import SettingsDialog as RealSettingsDialog
+        from goldpulse.market_calendar_dialog import (
+            MarketCalendarDialog as RealMarketDialog,
+        )
 
         def market_item(dialog, market_id):
             for index in range(dialog.market_list.count()):
@@ -1806,7 +1825,7 @@ class UiTests(unittest.TestCase):
                     return item
             raise AssertionError(f"missing market item {market_id}")
 
-        dialog = RealSettingsDialog(
+        dialog = RealMarketDialog(
             None, Settings(market_status_enabled=True, market_status_markets=["comex", "ose"])
         )
         self.assertTrue(dialog.market_status_check.isChecked())
@@ -1844,6 +1863,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("2027-12-31", dialog.market_coverage_label.text())
         self.assertIn("2026-12-31", dialog.market_coverage_label.text())
         self.assertIn("数据最近更新", dialog.market_coverage_label.text())
+        self.assertTrue(values["auto_update_calendar"])
         self.assertTrue(values["market_alerts_enabled"])
         self.assertEqual(values["market_alert_lead_minutes"], 10)
         self.assertEqual(
@@ -1864,15 +1884,6 @@ class UiTests(unittest.TestCase):
         self.assertEqual(card.height(), CARD_H)
         self.assertEqual(ctrl.window.height(), WINDOW_H)
         values = {
-            "display_mode": ctrl.settings.display_mode,
-            "background_alpha": ctrl.settings.background_alpha,
-            "minimal_alpha": ctrl.settings.minimal_alpha,
-            "refresh_seconds": ctrl.settings.refresh_seconds,
-            "always_on_top": ctrl.settings.always_on_top,
-            "autostart": ctrl.settings.autostart,
-            "offhours_reference": ctrl.settings.offhours_reference,
-            "auto_check_updates": ctrl.settings.auto_check_updates,
-            "proxy_url": ctrl.settings.proxy_url,
             "market_status_enabled": False,
             "market_status_markets": ["sge", "ose", "bogus", "sge"],
             "market_status_show_full": True,
@@ -1880,10 +1891,14 @@ class UiTests(unittest.TestCase):
             "market_alerts_enabled": True,
             "market_alert_lead_minutes": 10,
             "market_alert_events": ["before_open", "open"],
+            "auto_update_calendar": ctrl.settings.auto_update_calendar,
         }
-        FakeSettingsDialog.values_to_return = values
-        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
-            ctrl._on_settings_center_triggered()
+        FakeMarketCalendarDialog.values_to_return = values
+        FakeMarketCalendarDialog.check_requested = False
+        FakeMarketCalendarDialog.import_sge_requested = False
+        FakeMarketCalendarDialog.restore_sge_requested = False
+        with patch("goldpulse.app.MarketCalendarDialog", FakeMarketCalendarDialog):
+            ctrl._on_market_calendar_center_triggered()
         self.assertFalse(ctrl.settings.market_status_enabled)
         self.assertEqual(ctrl.settings.market_status_markets, ["sge", "ose"])
         self.assertTrue(ctrl.settings.market_alerts_enabled)
@@ -1896,8 +1911,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(card.height(), CARD_H - MARKET_STRIP_EXTRA)
         self.assertEqual(ctrl.window.height(), WINDOW_H - MARKET_STRIP_EXTRA)
         values["market_status_enabled"] = True
-        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog):
-            ctrl._on_settings_center_triggered()
+        with patch("goldpulse.app.MarketCalendarDialog", FakeMarketCalendarDialog):
+            ctrl._on_market_calendar_center_triggered()
         self.assertTrue(ctrl.settings.market_status_enabled)
         self.assertTrue(strip.isVisible())
         self.assertEqual(strip.selected_markets(), ["sge", "ose"])
@@ -1990,23 +2005,17 @@ class UiTests(unittest.TestCase):
     def test_settings_center_rejects_empty_market_selection(self):
         ctrl = self.controller
         before = list(ctrl.settings.market_status_markets)
-        FakeSettingsDialog.values_to_return = {
-            "display_mode": ctrl.settings.display_mode,
-            "background_alpha": ctrl.settings.background_alpha,
-            "minimal_alpha": ctrl.settings.minimal_alpha,
-            "refresh_seconds": ctrl.settings.refresh_seconds,
-            "always_on_top": ctrl.settings.always_on_top,
-            "autostart": ctrl.settings.autostart,
-            "offhours_reference": ctrl.settings.offhours_reference,
-            "auto_check_updates": ctrl.settings.auto_check_updates,
-            "proxy_url": ctrl.settings.proxy_url,
+        FakeMarketCalendarDialog.values_to_return = {
             "market_status_enabled": True,
             "market_status_markets": [],
         }
-        with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog), patch.object(
-            ctrl, "_notify"
-        ) as notify:
-            ctrl._on_settings_center_triggered()
+        FakeMarketCalendarDialog.check_requested = False
+        FakeMarketCalendarDialog.import_sge_requested = False
+        FakeMarketCalendarDialog.restore_sge_requested = False
+        with patch(
+            "goldpulse.app.MarketCalendarDialog", FakeMarketCalendarDialog
+        ), patch.object(ctrl, "_notify") as notify:
+            ctrl._on_market_calendar_center_triggered()
         notify.assert_called_once()
         self.assertEqual(ctrl.settings.market_status_markets, before)
 
@@ -2036,6 +2045,59 @@ class UiTests(unittest.TestCase):
         with patch.object(ctrl, "_start_market_calendar_check") as start:
             ctrl.act_fetch_market_calendars.trigger()
         start.assert_called_once_with(silent=False)
+
+    def test_market_calendar_center_menu_and_unified_check_summary(self):
+        ctrl = self.controller
+        self.assertIn(ctrl.act_market_calendar, ctrl.menu.actions())
+        for old_action in (
+            ctrl.act_import_calendar,
+            ctrl.act_restore_calendar,
+            ctrl.act_fetch_calendar,
+            ctrl.act_market_detail,
+            ctrl.act_fetch_market_calendars,
+            ctrl.act_auto_update_calendar,
+        ):
+            self.assertNotIn(old_action, ctrl.reference_menu.actions())
+        FakeMarketCalendarDialog.values_to_return = {
+            "market_status_enabled": True,
+            "market_status_markets": ["sge", "comex"],
+            "market_status_show_full": True,
+            "market_status_show_minimal": True,
+            "market_alerts_enabled": False,
+            "market_alert_lead_minutes": 5,
+            "market_alert_events": [],
+            "auto_update_calendar": True,
+        }
+        FakeMarketCalendarDialog.check_requested = True
+        FakeMarketCalendarDialog.import_sge_requested = False
+        FakeMarketCalendarDialog.restore_sge_requested = False
+        with patch(
+            "goldpulse.app.MarketCalendarDialog", FakeMarketCalendarDialog
+        ), patch.object(ctrl, "_start_unified_calendar_check") as unified:
+            ctrl._on_market_calendar_center_triggered()
+        unified.assert_called_once()
+        ctrl._calendar_center_before = (
+            ("2026-12-21", "2027-12-31"),
+            {"sge": "2026-12-21", "comex": "2026-12-26"},
+        )
+        ctrl.settings.calendar_last_error = ""
+        ctrl.settings.market_calendar_last_error = ""
+        ctrl._calendar_center_checking = True
+        ctrl._suppress_calendar_notifications = True
+        after = (
+            ("2026-12-28", "2027-12-31"),
+            {"sge": "2026-12-21", "comex": "2026-12-28", "lbma": "2026-12-28"},
+        )
+        with patch.object(
+            ctrl, "_calendar_center_snapshot", return_value=after
+        ), patch.object(ctrl, "_show_info") as show:
+            ctrl._finish_unified_calendar_check()
+        show.assert_called_once()
+        summary = show.call_args.args[1]
+        self.assertIn("上金所休市日历已更新", summary)
+        self.assertIn("comex", summary)
+        self.assertFalse(ctrl._calendar_center_checking)
+        self.assertFalse(ctrl._suppress_calendar_notifications)
 
     def test_global_calendar_coverage_warning_signature(self):
         ctrl = self.controller

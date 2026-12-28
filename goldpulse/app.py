@@ -71,6 +71,7 @@ from .hotkeys import (
 from .notify import show_windows_toast
 from .settings_actions import SettingsActionsMixin
 from .dialogs import AlertDialog, MarketDetailDialog, ReferenceParamsDialog, SettingsDialog
+from .market_calendar_dialog import MarketCalendarDialog
 from .diagnostics import export_diagnostics_bundle
 from .market import (
     BEIJING_TZ,
@@ -345,6 +346,11 @@ class GoldPulseController(
         self._last_snapshot_ok_at = ""
         self._last_reference_ok_at = ""
         self._calendar_warned = False
+        self._calendar_center_checking = False
+        self._suppress_calendar_notifications = False
+        self._calendar_center_before: tuple[
+            tuple[str, str], dict[str, str]
+        ] | None = None
         self._global_calendar_warning_signature: tuple[str, ...] = ()
         self._global_calendar_warning_day: object | None = None
         self._market_alert_next_at = 0.0
@@ -468,6 +474,12 @@ class GoldPulseController(
         self.act_settings.triggered.connect(self._on_settings_center_triggered)
         self.menu.addAction(self.act_settings)
 
+        self.act_market_calendar = QAction("市场与日历…", self.menu)
+        self.act_market_calendar.triggered.connect(
+            self._on_market_calendar_center_triggered
+        )
+        self.menu.addAction(self.act_market_calendar)
+
         self.settings_menu = self.menu.addMenu("设置管理")
         self._style_menu(self.settings_menu)
         self.act_export_settings = QAction("导出设置…", self.settings_menu)
@@ -543,23 +555,17 @@ class GoldPulseController(
         self.act_recent_estimate.setCheckable(True)
         self.act_recent_estimate.triggered.connect(self._on_recent_estimate_toggled)
         self.reference_menu.addAction(self.act_recent_estimate)
-        self.reference_menu.addSeparator()
-
         self.act_import_calendar = QAction("导入休市日历…", self.reference_menu)
         self.act_import_calendar.triggered.connect(self._on_import_calendar_triggered)
-        self.reference_menu.addAction(self.act_import_calendar)
 
         self.act_restore_calendar = QAction("恢复内置休市日历", self.reference_menu)
         self.act_restore_calendar.triggered.connect(self._on_restore_calendar_triggered)
-        self.reference_menu.addAction(self.act_restore_calendar)
 
         self.act_fetch_calendar = QAction("从 GitHub 更新休市日历…", self.reference_menu)
         self.act_fetch_calendar.triggered.connect(self._on_fetch_calendar_triggered)
-        self.reference_menu.addAction(self.act_fetch_calendar)
 
         self.act_market_detail = QAction("市场开闭市详情…", self.reference_menu)
         self.act_market_detail.triggered.connect(self._on_market_detail_triggered)
-        self.reference_menu.addAction(self.act_market_detail)
 
         self.act_fetch_market_calendars = QAction(
             "检查全球市场日历更新", self.reference_menu
@@ -567,7 +573,6 @@ class GoldPulseController(
         self.act_fetch_market_calendars.triggered.connect(
             self._on_fetch_market_calendars_triggered
         )
-        self.reference_menu.addAction(self.act_fetch_market_calendars)
 
         self.act_auto_update_calendar = QAction(
             "启动时自动更新休市与市场日历", self.reference_menu
@@ -579,7 +584,6 @@ class GoldPulseController(
         self.act_auto_update_calendar.triggered.connect(
             self._on_auto_update_calendar_toggled
         )
-        self.reference_menu.addAction(self.act_auto_update_calendar)
 
         self.history_menu = self.menu.addMenu("历史与导出")
         self._style_menu(self.history_menu)
@@ -1645,33 +1649,6 @@ class GoldPulseController(
         if int(dialog.exec()) != 1:
             return
         values = dialog.values()
-        market_status_enabled = bool(
-            values.get("market_status_enabled", self.settings.market_status_enabled)
-        )
-        raw_market_ids = values.get(
-            "market_status_markets", self.settings.market_status_markets
-        )
-        valid_market_ids = {
-            str(item.get("id") or "") for item in list_markets()
-        }
-        selected_markets: list[str] = []
-        if isinstance(raw_market_ids, (list, tuple)):
-            for market_id in raw_market_ids:
-                if (
-                    isinstance(market_id, str)
-                    and market_id in valid_market_ids
-                    and market_id not in selected_markets
-                ):
-                    selected_markets.append(market_id)
-        else:
-            selected_markets = [
-                market_id
-                for market_id in self.settings.market_status_markets
-                if market_id in valid_market_ids
-            ]
-        if market_status_enabled and not selected_markets:
-            self._notify("设置未保存", "请至少选择一个要显示的全球市场。")
-            return
         old_top = bool(self.settings.always_on_top)
         old_autostart = bool(self.settings.autostart)
         old_offhours = bool(self.settings.offhours_reference)
@@ -1696,41 +1673,6 @@ class GoldPulseController(
         click_through = bool(values.get("click_through", old_click_through))
         if click_through != old_click_through:
             self._on_click_through_triggered(click_through)
-        self.settings.market_status_markets = selected_markets
-        self.settings.market_status_enabled = market_status_enabled
-        self.settings.market_status_show_full = bool(
-            values.get(
-                "market_status_show_full", self.settings.market_status_show_full
-            )
-        )
-        self.settings.market_status_show_minimal = bool(
-            values.get(
-                "market_status_show_minimal", self.settings.market_status_show_minimal
-            )
-        )
-        self.settings.market_alerts_enabled = bool(
-            values.get(
-                "market_alerts_enabled", self.settings.market_alerts_enabled
-            )
-        )
-        raw_lead = values.get(
-            "market_alert_lead_minutes", self.settings.market_alert_lead_minutes
-        )
-        if isinstance(raw_lead, (int, float)) and not isinstance(raw_lead, bool):
-            self.settings.market_alert_lead_minutes = min(
-                ALLOWED_MARKET_ALERT_LEAD,
-                key=lambda value: abs(value - float(raw_lead)),
-            )
-        raw_events = values.get(
-            "market_alert_events", self.settings.market_alert_events
-        )
-        if isinstance(raw_events, (list, tuple)):
-            self.settings.market_alert_events = [
-                event_key
-                for event_key in ALL_MARKET_ALERT_EVENTS
-                if event_key in raw_events
-            ]
-        self._apply_market_status_settings()
         self._save_settings()
         self._sync_menu_checks()
         log.info(
@@ -1774,6 +1716,91 @@ class GoldPulseController(
             "已通过 RSA 发布签名校验。",
         )
 
+    def _on_market_calendar_center_triggered(self) -> None:
+        dialog = MarketCalendarDialog(self.window, self.settings)
+        if int(dialog.exec()) != 1:
+            return
+        values = dialog.values()
+        enabled = bool(
+            values.get("market_status_enabled", self.settings.market_status_enabled)
+        )
+        valid_ids = {str(item.get("id") or "") for item in list_markets()}
+        selected: list[str] = []
+        raw_markets = values.get(
+            "market_status_markets", self.settings.market_status_markets
+        )
+        if isinstance(raw_markets, (list, tuple)):
+            for market_id in raw_markets:
+                if (
+                    isinstance(market_id, str)
+                    and market_id in valid_ids
+                    and market_id not in selected
+                ):
+                    selected.append(market_id)
+        if enabled and not selected:
+            self._notify("设置未保存", "请至少选择一个要显示的全球市场。")
+            return
+        old_auto_update = bool(self.settings.auto_update_calendar)
+        self.settings.market_status_enabled = enabled
+        if isinstance(raw_markets, (list, tuple)):
+            self.settings.market_status_markets = selected
+        self.settings.market_status_show_full = bool(
+            values.get(
+                "market_status_show_full", self.settings.market_status_show_full
+            )
+        )
+        self.settings.market_status_show_minimal = bool(
+            values.get(
+                "market_status_show_minimal", self.settings.market_status_show_minimal
+            )
+        )
+        self.settings.market_alerts_enabled = bool(
+            values.get(
+                "market_alerts_enabled", self.settings.market_alerts_enabled
+            )
+        )
+        raw_lead = values.get(
+            "market_alert_lead_minutes", self.settings.market_alert_lead_minutes
+        )
+        if isinstance(raw_lead, (int, float)) and not isinstance(raw_lead, bool):
+            self.settings.market_alert_lead_minutes = min(
+                ALLOWED_MARKET_ALERT_LEAD,
+                key=lambda value: abs(value - float(raw_lead)),
+            )
+        raw_events = values.get(
+            "market_alert_events", self.settings.market_alert_events
+        )
+        if isinstance(raw_events, (list, tuple)):
+            self.settings.market_alert_events = [
+                event_key
+                for event_key in ALL_MARKET_ALERT_EVENTS
+                if event_key in raw_events
+            ]
+        self.settings.auto_update_calendar = bool(
+            values.get("auto_update_calendar", old_auto_update)
+        )
+        self._apply_market_status_settings()
+        self._save_settings()
+        self._sync_menu_checks()
+        if self.settings.auto_update_calendar and not old_auto_update:
+            self._calendar_next_check_at = 0.0
+            self._market_calendar_next_check_at = 0.0
+            QTimer.singleShot(100, self._auto_check_calendar)
+            QTimer.singleShot(150, self._auto_check_market_calendars)
+        log.info(
+            "市场与日历设置已保存: enabled=%s markets=%s alerts=%s auto_update=%s",
+            self.settings.market_status_enabled,
+            ",".join(self.settings.market_status_markets),
+            self.settings.market_alerts_enabled,
+            self.settings.auto_update_calendar,
+        )
+        if dialog.restore_sge_requested:
+            self._on_restore_calendar_triggered()
+        elif dialog.import_sge_requested:
+            self._on_import_calendar_triggered()
+        if dialog.check_requested:
+            self._start_unified_calendar_check()
+
     def _fetch_remote_calendar_text(self, timeout: float = 8.0) -> str:
         text, _etag = fetch_remote_calendar(etag="", timeout=timeout)
         if text is None:
@@ -1789,6 +1816,80 @@ class GoldPulseController(
             self._show_info("正在检查", "全球市场日历更新检查正在进行，请稍候。")
             return
         self._start_market_calendar_check(silent=False)
+
+    def _calendar_center_snapshot(self) -> tuple[tuple[str, str], dict[str, str]]:
+        status = calendar_status()
+        markets = {
+            str(info.get("id") or ""): str(info.get("updated_at") or "")
+            for info in list_markets()
+        }
+        return (
+            (
+                str(status.get("updated_at") or ""),
+                str(status.get("latest") or ""),
+            ),
+            markets,
+        )
+
+    def _start_unified_calendar_check(self) -> None:
+        if (
+            getattr(self, "_calendar_center_checking", False)
+            or getattr(self, "_calendar_checking", False)
+            or getattr(self, "_market_calendar_checking", False)
+        ):
+            self._show_info("正在检查", "日历更新检查正在进行，请稍候。")
+            return
+        self._calendar_center_before = self._calendar_center_snapshot()
+        self._calendar_center_checking = True
+        self._suppress_calendar_notifications = True
+        self._start_calendar_check(silent=False)
+        self._start_market_calendar_check(silent=False)
+        QTimer.singleShot(250, self._poll_calendar_center_check)
+
+    def _poll_calendar_center_check(self) -> None:
+        if not getattr(self, "_calendar_center_checking", False):
+            return
+        if getattr(self, "_calendar_checking", False) or getattr(
+            self, "_market_calendar_checking", False
+        ):
+            QTimer.singleShot(250, self._poll_calendar_center_check)
+            return
+        self._finish_unified_calendar_check()
+
+    def _finish_unified_calendar_check(self) -> None:
+        self._calendar_center_checking = False
+        self._suppress_calendar_notifications = False
+        before = self._calendar_center_before
+        after = self._calendar_center_snapshot()
+        updated_markets: list[str] = []
+        if before is not None:
+            updated_markets = [
+                market_id
+                for market_id, updated in after[1].items()
+                if updated > before[1].get(market_id, "")
+            ]
+        updates_sge = before is not None and after[0] > before[0]
+        sge_error = str(self.settings.calendar_last_error or "").strip()
+        market_error = str(self.settings.market_calendar_last_error or "").strip()
+        parts: list[str] = []
+        if updates_sge:
+            parts.append("上金所休市日历已更新")
+        elif sge_error:
+            parts.append(f"上金所日历检查失败：{sge_error}")
+        else:
+            parts.append("上金所休市日历已是最新")
+        if updated_markets:
+            parts.append("全球市场日历已更新：" + "、".join(updated_markets))
+        if market_error:
+            parts.append(f"全球市场日历有错误：{market_error}")
+        if not updated_markets and not market_error:
+            parts.append("全球市场日历已是最新")
+        message = "；".join(parts)
+        log.info("统一日历检查完成: %s", message)
+        if sge_error or market_error:
+            self._notify("日历更新检查完成（有错误）", message)
+        else:
+            self._show_info("日历更新检查完成", message)
 
     def _fetch_remote_calendar_signature_text(self, timeout: float = 8.0) -> str:
         return fetch_remote_calendar_signature(timeout=timeout)
