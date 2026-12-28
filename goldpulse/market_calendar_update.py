@@ -133,6 +133,24 @@ def verify_market_calendar_signature(text: str, signature_text: str) -> bool:
     return verify_data_signature(_canonical_market_bytes(text), signature)
 
 
+def _market_calendar_order(info: dict[str, Any]) -> tuple[str, str, str]:
+    """Order market data by update date, coverage end and last schedule version."""
+
+    coverage = info.get("coverage")
+    coverage_end = (
+        str(coverage[1])
+        if isinstance(coverage, list) and len(coverage) == 2
+        else ""
+    )
+    versions = info.get("schedule_versions")
+    last_version = (
+        str(versions[-1])
+        if isinstance(versions, list) and versions
+        else ""
+    )
+    return (str(info.get("updated_at") or ""), coverage_end, last_version)
+
+
 def fetch_verified_market_calendar(
     market_id: str, etag: str = "", timeout: float = 8.0
 ) -> dict[str, Any]:
@@ -277,14 +295,12 @@ class MarketCalendarUpdateMixin:
             except MarketCalendarError as exc:
                 error_map[str(market_id)] = str(exc)
                 continue
-            if str(info.get("updated_at") or "") <= str(
-                current.get("updated_at") or ""
-            ):
+            if _market_calendar_order(info) <= _market_calendar_order(current):
                 log.info(
                     "远端市场日历 %s 不比当前新（%s <= %s），忽略",
                     market_id,
-                    info.get("updated_at"),
-                    current.get("updated_at"),
+                    _market_calendar_order(info),
+                    _market_calendar_order(current),
                 )
                 continue
             target = self.store.home / "market_calendars" / f"{market_id}.json"

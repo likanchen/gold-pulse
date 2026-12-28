@@ -2369,6 +2369,37 @@ class UiTests(unittest.TestCase):
         notify.assert_called_once()
         self.assertIn("全球市场日历", notify.call_args.args[0])
 
+    def test_market_calendar_auto_update_accepts_later_coverage_same_date(self):
+        ctrl = self.controller
+        payload = json.loads(
+            (ROOT / "goldpulse" / "market_calendars" / "lbma.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        payload["coverage"] = ["2026-01-01", "2028-12-31"]
+        text = json.dumps(payload, ensure_ascii=False)
+        info = parse_market_calendar_text(text, expected_id="lbma")
+        target = self.store.home / "market_calendars" / "lbma.json"
+        self.addCleanup(lambda: target.unlink(missing_ok=True))
+        self.addCleanup(clear_market_cache)
+        with patch.object(ctrl, "_notify") as notify:
+            ctrl._on_market_calendar_checked(
+                {
+                    "items": {
+                        "lbma": {
+                            "unchanged": False,
+                            "etag": '"etag-lbma"',
+                            "text": text,
+                            "info": info,
+                        }
+                    },
+                    "errors": {},
+                }
+            )
+        self.assertTrue(target.is_file())
+        self.assertEqual(market_info("lbma")["coverage"][1], "2028-12-31")
+        notify.assert_called_once()
+
     def test_market_calendar_auto_update_ignores_older_and_records_errors(self):
         ctrl = self.controller
         older = json.loads(
