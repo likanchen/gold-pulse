@@ -28,6 +28,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -56,6 +57,9 @@ APPLY_LOG_NAME = "apply_update.log"
 UPDATE_LOG_NAME = "goldpulse-update.log"
 MAX_UPDATE_LOG_BYTES = 256 * 1024
 MAX_SIGNATURE_BYTES = 8 * 1024
+MAX_UPDATE_MANIFEST_BYTES = 16 * 1024
+UPDATE_MANIFEST_NAME = "update_manifest.json"
+UPDATE_MANIFEST_SIGNATURE_NAME = UPDATE_MANIFEST_NAME + ".sig"
 _SHA256_DIGEST_INFO_PREFIX = bytes.fromhex(
     "3031300d060960864801650304020105000420"
 )
@@ -385,6 +389,56 @@ def _signature_asset_url(payload: dict, asset_name: str) -> str | None:
     return None
 
 
+def _named_asset_url(payload: dict, asset_name: str) -> str | None:
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return None
+    for asset in assets:
+        if (
+            isinstance(asset, dict)
+            and asset.get("name") == asset_name
+            and isinstance(asset.get("browser_download_url"), str)
+        ):
+            url = asset["browser_download_url"]
+            _validate_url(url)
+            return url
+    return None
+
+
+def _verify_update_manifest(
+    text: str,
+    signature_text: str,
+    *,
+    version: str,
+    asset_name: str,
+    sha256: str,
+) -> None:
+    if len(text.encode("utf-8")) > MAX_UPDATE_MANIFEST_BYTES:
+        raise UpdateError("更新清单过大")
+    if len(signature_text) > MAX_SIGNATURE_BYTES:
+        raise UpdateError("更新清单签名文件过大")
+    try:
+        signature = base64.b64decode(
+            "".join(signature_text.split()), validate=True
+        )
+    except (binascii.Error, ValueError) as exc:
+        raise UpdateError("更新清单签名文件格式无效") from exc
+    if not signature or not verify_data_signature(text.encode("utf-8"), signature):
+        raise UpdateError("更新清单签名校验失败，已拒绝自动更新")
+    try:
+        manifest = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise UpdateError("更新清单不是有效 JSON") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1:
+        raise UpdateError("更新清单格式无效")
+    if (
+        str(manifest.get("version") or "") != version
+        or str(manifest.get("asset") or "") != asset_name
+        or str(manifest.get("sha256") or "").lower() != sha256.lower()
+    ):
+        raise UpdateError("更新清单与发布版本、资源名或 SHA-256 不一致")
+
+
 def parse_release_payload(payload: object) -> UpdateInfo:
     """把 GitHub release JSON 解析成 UpdateInfo（sha256 可能为空，稍后由校验文件补齐）。"""
 
@@ -436,6 +490,8 @@ def fetch_latest_update(
 ) -> UpdateInfo | None:
     """查询最新正式 Release；没有更新返回 None，有则补齐 SHA-256 与签名后返回。"""
 
+    if state is not None:
+        state["not_modified"] = False
     try:
         if etag is None:
             text = _http_get_text(RELEASES_API_URL, timeout)
@@ -446,6 +502,8 @@ def fetch_latest_update(
             if state is not None:
                 state["etag"] = new_etag
             if text is None:
+                if state is not None:
+                    state["not_modified"] = True
                 return None
         payload = json.loads(text)
     except UpdateError:
@@ -469,6 +527,24 @@ def fetch_latest_update(
             raise UpdateError("SHA256SUMS.txt 中没有找到更新包校验值")
         info = replace(info, sha256=digest)
     signature_url = info.signature_url
+    manifest_url = _named_asset_url(payload, UPDATE_MANIFEST_NAME)
+    manifest_signature_url = _named_asset_url(
+        payload, UPDATE_MANIFEST_SIGNATURE_NAME
+    )
+    if not manifest_url or not manifest_signature_url:
+        raise UpdateError("发布资源缺少已签名的更新清单，已拒绝自动更新")
+    try:
+        manifest_text = _http_get_text(manifest_url, timeout)
+        manifest_signature_text = _http_get_text(manifest_signature_url, timeout)
+    except UpdateError as exc:
+        raise UpdateError(f"无法读取更新清单：{exc}") from exc
+    _verify_update_manifest(
+        manifest_text,
+        manifest_signature_text,
+        version=info.version,
+        asset_name=info.asset_name,
+        sha256=info.sha256,
+    )
     if not signature_url:
         raise UpdateError("发布资源缺少更新包签名文件（.zip.sig），已拒绝自动更新")
     _validate_url(signature_url)
@@ -921,11 +997,24 @@ def cleanup_update_artifacts(
             pass
     if install_path is not None:
         now = time.time()
+        if (updates / UPDATE_PENDING_NAME).is_file():
+            # 安装器可能仍在等待 ready 标记或执行回滚；不要删除它要用的备份。
+            return removed
         for backup in install_path.parent.glob(install_path.name + ".old-*"):
             if not backup.is_dir():
                 continue
+            stamp = backup.name[len(install_path.name + ".old-") :]
+            created = None
+            if len(stamp) == 17 and stamp.isdigit():
+                try:
+                    created = datetime.strptime(
+                        stamp, "%Y%m%d%H%M%S%f"
+                    ).timestamp()
+                except ValueError:
+                    created = None
             try:
-                if now - backup.stat().st_mtime < old_backup_age_seconds:
+                age_base = created if created is not None else backup.stat().st_mtime
+                if now - age_base < old_backup_age_seconds:
                     continue
             except OSError:
                 continue

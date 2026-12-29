@@ -78,12 +78,31 @@ _FIELD_LABELS = {
     "alert_history": "到价提醒历史",
 }
 
+_VOLATILE_SETTINGS_FIELDS = {
+    "update_etag",
+    "update_last_check",
+    "update_failure_count",
+    "update_retry_at",
+    "calendar_etag",
+    "calendar_last_check",
+    "calendar_last_error",
+    "calendar_failure_count",
+    "calendar_retry_at",
+    "market_calendar_etags",
+    "market_calendar_last_check",
+    "market_calendar_last_error",
+    "market_calendar_failure_count",
+    "market_calendar_retry_at",
+    "market_alert_sent",
+}
+
 
 class SettingsActionsMixin:
     def _apply_settings_snapshot(self, loaded: Settings) -> None:
         if loaded.click_through and self.tray is None:
             loaded.click_through = False
         self.settings = loaded
+        self.window._settings = loaded
         self.window.set_always_on_top(bool(loaded.always_on_top))
         self.window.set_locked(bool(loaded.locked))
         self.window.set_click_through(bool(loaded.click_through))
@@ -93,6 +112,8 @@ class SettingsActionsMixin:
         self.window.set_ui_scale(float(loaded.ui_scale))
         self._apply_display_mode()
         self.feed.set_reference_enabled(bool(loaded.offhours_reference))
+        self._apply_market_status_settings()
+        self._sync_feed_pause_state()
         self._apply_proxy_env()
         self._apply_refresh_pacing(force=True)
         if autostart_supported():
@@ -109,6 +130,8 @@ class SettingsActionsMixin:
 
     def _settings_payload(self, settings: Settings, *, redact_proxy: bool) -> dict:
         values = asdict(settings)
+        for key in _VOLATILE_SETTINGS_FIELDS:
+            values.pop(key, None)
         if redact_proxy:
             values["proxy_url"] = strip_proxy_credentials(settings.proxy_url)
         return {
@@ -176,15 +199,22 @@ class SettingsActionsMixin:
 
     def _read_settings_file(self, path: Path) -> tuple[Settings | None, str]:
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, TypeError) as exc:
             return None, f"读取设置文件失败：{exc}"
-        if isinstance(data, dict) and isinstance(data.get("settings"), dict):
-            raw = data["settings"]
+        if isinstance(data, dict) and "settings" in data:
+            raw = data.get("settings")
+            if not isinstance(raw, dict):
+                return None, "设置文件格式无效：settings 应为 JSON 对象。"
         else:
             raw = data
         if not isinstance(raw, dict):
             return None, "设置文件格式无效：顶层应为 JSON 对象。"
+        raw = {
+            key: value
+            for key, value in raw.items()
+            if key not in _VOLATILE_SETTINGS_FIELDS
+        }
         return Settings.from_dict(raw), ""
 
     def _backup_settings(self) -> Path | None:

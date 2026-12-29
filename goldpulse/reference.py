@@ -895,7 +895,10 @@ PREMIUM_BUCKETS = ("day", "night", "other")
 
 
 def _minutes_of_day(ts: float) -> int:
-    dt = datetime.fromtimestamp(ts, BEIJING_TZ)
+    try:
+        dt = datetime.fromtimestamp(ts, BEIJING_TZ)
+    except (OverflowError, OSError, ValueError):
+        return -1
     return dt.hour * 60 + dt.minute
 
 
@@ -903,6 +906,8 @@ def premium_bucket(ts: float) -> str:
     """按北京时间把样本归入日盘、夜盘或其他时段。"""
 
     minutes = _minutes_of_day(ts)
+    if minutes < 0:
+        return "other"
     if 9 * 60 <= minutes <= 15 * 60 + 30:
         return "day"
     if minutes >= 20 * 60 or minutes <= 2 * 60 + 30:
@@ -914,6 +919,8 @@ def in_premium_warmup(ts: float) -> bool:
     """日盘/夜盘开盘后的前 10 分钟视为跳空观察期。"""
 
     minutes = _minutes_of_day(ts)
+    if minutes < 0:
+        return False
     return (9 * 60 <= minutes < 9 * 60 + PREMIUM_WARMUP_MINUTES) or (
         20 * 60 <= minutes < 20 * 60 + PREMIUM_WARMUP_MINUTES
     )
@@ -957,6 +964,7 @@ class PremiumTracker:
         return (
             math.isfinite(ts)
             and math.isfinite(value)
+            and 946_684_800 <= ts <= 4_102_444_800
             and abs(value) <= MAX_PREMIUM_ABS
         )
 
@@ -1016,8 +1024,23 @@ class PremiumTracker:
             if mature:
                 chosen_values = mature
             else:
-                # 只有开盘观察期样本时，先作为兜底使用，避免刚开盘一直“待校准”。
-                chosen_values = [value for _, value in candidates]
+                mature_other = []
+                for key in PREMIUM_BUCKETS:
+                    bucket = self._buckets.get(key) or []
+                    values = [
+                        (ts, value)
+                        for ts, value in bucket
+                        if not in_premium_warmup(ts)
+                    ]
+                    if values:
+                        mature_other.append(
+                            (max(ts for ts, _ in values), [value for _, value in values])
+                        )
+                if mature_other:
+                    chosen_values = max(mature_other, key=lambda item: item[0])[1]
+                else:
+                    # 所有有效桶都只有观察期样本时，才用当前时段兜底。
+                    chosen_values = [value for _, value in candidates]
         median = float(statistics.median(chosen_values))
         deviation = float(
             statistics.median(abs(value - median) for value in chosen_values)

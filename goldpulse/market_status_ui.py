@@ -64,7 +64,6 @@ class MarketStatusStrip(QWidget):
         self.chips: dict[str, QLabel] = {}
 
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -138,7 +137,6 @@ class MarketStatusStrip(QWidget):
         )
         label.setFont(theme.ui_font(size, weight))
         label.setStyleSheet(f"color: {color}; background: transparent;")
-        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         return label
 
     def set_ui_scale(self, scale: float) -> None:
@@ -165,8 +163,8 @@ class MarketStatusStrip(QWidget):
                 ),
             )
         )
-        self._top_layout.setSpacing(3 if compact else 4)
-        self._bottom_layout.setSpacing(4)
+        self._top_layout.setSpacing(max(1, int(round((3 if compact else 4) * scale))))
+        self._bottom_layout.setSpacing(max(1, int(round(4 * scale))))
         title_px = (7.4 if compact else 8.4) * scale
         chip_px = (6.9 if compact else 7.9) * scale
         self.title_label.setFont(
@@ -184,7 +182,7 @@ class MarketStatusStrip(QWidget):
         self.caption_label.setFont(
             theme.ui_font((6.4 if compact else 7.0) * scale, theme.QFont.Weight.Medium)
         )
-        chip_margin = 2 if compact else 3
+        chip_margin = max(1, int(round((2 if compact else 3) * scale)))
         chip_height = max(1, int(round((14 if compact else 16) * scale)))
         for chip in self.chips.values():
             chip.setFont(
@@ -204,6 +202,12 @@ class MarketStatusStrip(QWidget):
             ):
                 selected.append(market_id)
         self._selected = selected
+        for market_id in selected:
+            self._top_layout.removeWidget(self.chips[market_id])
+        for index, market_id in enumerate(selected):
+            self._top_layout.insertWidget(
+                index + 1, self.chips[market_id], 0, Qt.AlignmentFlag.AlignVCenter
+            )
         for market_id, chip in self.chips.items():
             chip.setVisible(market_id in self._selected)
         self.placeholder_label.setVisible(not self._selected)
@@ -313,6 +317,9 @@ class MarketStatusStrip(QWidget):
         ]
         if not statuses:
             self.all_closed_label.hide()
+            for market_id, chip in self.chips.items():
+                chip.setVisible(market_id in self._selected)
+            self.placeholder_label.setVisible(not self._selected)
             self.next_label.setText("")
             self.next_label.setToolTip("")
             return

@@ -12,7 +12,7 @@ import json
 import logging
 import hashlib
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -124,9 +124,12 @@ def parse_calendar_payload(payload: Any) -> dict[str, Any]:
     updated = payload.get("updated_at", "")
     if not isinstance(updated, str):
         raise ValueError("updated_at 必须为字符串")
+    updated = updated.strip()[:40]
+    if updated and not _normalize_updated_at(updated):
+        raise ValueError("updated_at 必须为有效的 ISO 日期或日期时间")
     return {
         "source": source.strip()[:120],
-        "updated_at": updated.strip()[:40],
+        "updated_at": updated,
         "earliest": earliest,
         "latest": latest,
         "holidays": holidays,
@@ -153,7 +156,7 @@ def _fallback_payload() -> dict[str, Any]:
         "schema": 1,
         "source": "内置兜底节假日日历",
         "updated_at": "",
-        "coverage": [CALENDAR_EARLIEST.isoformat(), CALENDAR_LATEST.isoformat()],
+        "coverage": ["2026-01-01", "2027-12-31"],
         "holidays": holidays,
         "no_night_session": list(_FALLBACK_NO_NIGHT),
     }
@@ -170,10 +173,26 @@ def _bundled_path() -> Path:
     return candidates[0]
 
 
+def _normalize_updated_at(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text).isoformat()
+        normalized = text.replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return ""
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.isoformat(timespec="seconds")
+
+
 def calendar_order(updated_at: Any, latest: Any) -> tuple[str, str]:
     """Sortable freshness key for calendars (updated_at date, coverage end)."""
 
-    updated = str(updated_at or "").strip()
+    updated = _normalize_updated_at(updated_at)
     if isinstance(latest, date):
         latest_text = latest.isoformat()
     else:
@@ -182,6 +201,8 @@ def calendar_order(updated_at: Any, latest: Any) -> tuple[str, str]:
             latest_text = date.fromisoformat(raw).isoformat()
         except ValueError:
             latest_text = raw
+    if not updated:
+        updated = latest_text
     return updated, latest_text
 
 

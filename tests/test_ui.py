@@ -141,6 +141,9 @@ class FakeAlertDialog:
     def values(self) -> dict:
         return dict(self._values)
 
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
+
 
 class FakeParamsDialog:
     values_to_return: dict = {}
@@ -153,6 +156,9 @@ class FakeParamsDialog:
 
     def values(self) -> dict:
         return dict(self.values_to_return)
+
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
 
 
 class FakeUpdateDialog:
@@ -168,6 +174,9 @@ class FakeUpdateDialog:
         self.choice = self.choice_to_return
         return 1
 
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
+
 
 class FakeSettingsDialog:
     values_to_return: dict = {}
@@ -182,6 +191,9 @@ class FakeSettingsDialog:
 
     def values(self) -> dict:
         return dict(self.values_to_return)
+
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
 
 
 class FakeMarketCalendarDialog:
@@ -199,6 +211,9 @@ class FakeMarketCalendarDialog:
 
     def values(self) -> dict:
         return dict(self.values_to_return)
+
+    def deleteLater(self) -> None:  # noqa: N802
+        pass
 
 
 SAMPLE_UPDATE = UpdateInfo(
@@ -1323,6 +1338,15 @@ class UiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(dialog.isVisible())
 
+    def test_copy_diagnostics_reports_clipboard_failure(self):
+        ctrl = self.controller
+        with patch("goldpulse.app.QGuiApplication.clipboard") as clipboard, \
+                patch.object(ctrl, "_notify") as notify:
+            clipboard.return_value.setText.side_effect = RuntimeError("no clipboard")
+            ctrl._on_copy_diagnostics()
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[0], "复制失败")
+
     def test_show_about_uses_scrollable_data_dialog(self):
         ctrl = self.controller
         with patch("goldpulse.app.DataInfoDialog") as dialog_cls:
@@ -1703,6 +1727,34 @@ class UiTests(unittest.TestCase):
         self.assertEqual(ctrl.settings.update_skipped_version, "2.0.0")
         self.assertEqual(self.store.load().update_skipped_version, "2.0.0")
 
+    def test_update_304_preserves_discovered_update_and_manual_check_bypasses_etag(self):
+        ctrl = self.controller
+        ctrl._update_available = SAMPLE_UPDATE
+        ctrl.settings.update_etag = "etag-known"
+        ctrl._update_check_etag = "etag-known"
+        ctrl._update_check_not_modified = True
+        ctrl._update_check_silent = True
+        ctrl._on_update_checked(None)
+        self.assertIs(ctrl._update_available, SAMPLE_UPDATE)
+        self.assertEqual(ctrl.settings.update_etag, "etag-known")
+
+        with patch("goldpulse.update_ui.fetch_latest_update", return_value=None) as fetch, \
+                patch.object(ctrl, "_show_info"):
+            ctrl._start_update_check(silent=False)
+            deadline = time.time() + 3.0
+            while ctrl._update_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertEqual(fetch.call_args.kwargs.get("etag"), "")
+        self.assertIsNone(ctrl._update_available)
+
+        with patch.object(ctrl, "_start_update_check") as start, \
+                patch("goldpulse.update_ui.QTimer.singleShot") as single_shot:
+            ctrl.settings.update_retry_at = time.time() + 60.0
+            ctrl._auto_check_updates()
+        start.assert_not_called()
+        single_shot.assert_called_once()
+
     def test_settings_center_applies_values_and_proxy(self):
         ctrl = self.controller
         env_names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
@@ -1743,6 +1795,16 @@ class UiTests(unittest.TestCase):
             ctrl._apply_proxy_env()
             for name in env_names:
                 self.assertEqual(os.environ.get(name), saved[name])
+            FakeSettingsDialog.values_to_return = {
+                **values,
+                "proxy_url": "socks5://127.0.0.1:7890",
+            }
+            with patch("goldpulse.app.SettingsDialog", FakeSettingsDialog), \
+                    patch.object(ctrl, "_notify") as notify:
+                ctrl._on_settings_center_triggered()
+            notify.assert_called_once()
+            self.assertIn("代理地址无效", notify.call_args.args[0])
+            self.assertEqual(ctrl.settings.proxy_url, "")
         finally:
             for name, value in saved.items():
                 if value is None:
@@ -2027,6 +2089,13 @@ class UiTests(unittest.TestCase):
             strip.set_markets(["sge", "comex", "ose", "mcx"])
             self.assertFalse(strip.all_closed_label.isHidden())
             self.assertTrue(strip.chips["sge"].isHidden())
+            with patch(
+                "goldpulse.market_status_ui.market_statuses",
+                return_value=[],
+            ):
+                strip.refresh()
+            self.assertTrue(strip.all_closed_label.isHidden())
+            self.assertFalse(strip.chips["sge"].isHidden())
         lbma = market_status("lbma", datetime(2026, 1, 5, 10, 30, tzinfo=timezone.utc))
         self.assertEqual(lbma.status, "benchmark")
         with patch(
@@ -2037,6 +2106,26 @@ class UiTests(unittest.TestCase):
             self.assertEqual(strip.chips["lbma"].text(), "LBMA 定价")
             self.assertTrue(strip.chips["lbma"].isHidden() is False)
         strip.set_markets(["sge", "comex", "ose", "mcx"])
+
+    def test_market_status_strip_reorders_chips_scales_metrics_and_keeps_tooltips(self):
+        strip = self.controller.window.card.market_strip
+        strip.set_markets(["mcx", "sge"])
+        top = strip._top_layout
+        self.assertIs(top.itemAt(1).widget(), strip.chips["mcx"])
+        self.assertIs(top.itemAt(2).widget(), strip.chips["sge"])
+        self.assertFalse(
+            strip.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        self.assertFalse(
+            strip.chips["mcx"].testAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents
+            )
+        )
+        self.assertTrue(strip.chips["mcx"].toolTip())
+        strip.set_ui_scale(0.75)
+        self.assertEqual(top.spacing(), round(4 * 0.75))
+        self.assertEqual(strip.chips["mcx"].contentsMargins().left(), round(3 * 0.75))
+        strip.set_ui_scale(1.0)
 
     def test_market_status_mode_visibility_and_all_markets_order(self):
         ctrl = self.controller
@@ -2107,6 +2196,18 @@ class UiTests(unittest.TestCase):
             ctrl.act_fetch_market_calendars.trigger()
         start.assert_called_once_with(silent=False)
 
+    def test_market_detail_refresh_updates_coverage_summary(self):
+        from goldpulse.dialogs import MarketDetailDialog
+
+        dialog = MarketDetailDialog(None)
+        self.addCleanup(dialog.deleteLater)
+        with patch(
+            "goldpulse.dialogs.now_beijing",
+            return_value=datetime(2030, 1, 1, 10, 0, tzinfo=BEIJING_TZ),
+        ):
+            dialog.refresh()
+        self.assertIn("已过期", dialog.summary_label.text())
+
     def test_market_calendar_center_menu_and_unified_check_summary(self):
         ctrl = self.controller
         self.assertIn(ctrl.act_market_calendar, ctrl.menu.actions())
@@ -2139,7 +2240,10 @@ class UiTests(unittest.TestCase):
         unified.assert_called_once()
         ctrl._calendar_center_before = (
             ("2026-12-21", "2027-12-31"),
-            {"sge": "2026-12-21", "comex": "2026-12-26"},
+            {
+                "sge": ("2026-12-21", "2027-12-31", ""),
+                "comex": ("2026-12-26", "2028-12-31", ""),
+            },
         )
         ctrl.settings.calendar_last_error = ""
         ctrl.settings.market_calendar_last_error = ""
@@ -2147,7 +2251,11 @@ class UiTests(unittest.TestCase):
         ctrl._suppress_calendar_notifications = True
         after = (
             ("2026-12-28", "2027-12-31"),
-            {"sge": "2026-12-21", "comex": "2026-12-28", "lbma": "2026-12-28"},
+            {
+                "sge": ("2026-12-21", "2027-12-31", ""),
+                "comex": ("2026-12-28", "2028-12-31", ""),
+                "lbma": ("2026-12-28", "2028-12-31", ""),
+            },
         )
         with patch.object(
             ctrl, "_calendar_center_snapshot", return_value=after
@@ -2159,6 +2267,89 @@ class UiTests(unittest.TestCase):
         self.assertIn("comex", summary)
         self.assertFalse(ctrl._calendar_center_checking)
         self.assertFalse(ctrl._suppress_calendar_notifications)
+
+    def test_unified_check_queues_when_single_calendar_check_is_running(self):
+        ctrl = self.controller
+        ctrl._calendar_checking = True
+        ctrl._calendar_center_checking = False
+        ctrl._calendar_center_pending_start = False
+        with patch.object(ctrl, "_start_calendar_check") as start_sge, \
+                patch.object(ctrl, "_start_market_calendar_check") as start_market, \
+                patch("goldpulse.app.QTimer.singleShot") as single_shot:
+            ctrl._start_unified_calendar_check()
+            self.assertTrue(ctrl._calendar_center_pending_start)
+            self.assertTrue(ctrl._calendar_center_check_active())
+            self.assertFalse(ctrl._calendar_center_checking)
+            start_sge.assert_not_called()
+            start_market.assert_not_called()
+            ctrl._calendar_checking = False
+            ctrl._poll_pending_unified_calendar_check()
+            start_sge.assert_called_once_with(silent=False)
+            start_market.assert_called_once_with(silent=False)
+        self.assertFalse(ctrl._calendar_center_pending_start)
+        self.assertTrue(ctrl._calendar_center_checking)
+        single_shot.assert_called()
+
+    def test_center_enabling_auto_update_clears_failure_backoff(self):
+        ctrl = self.controller
+        ctrl.settings.auto_update_calendar = False
+        ctrl.settings.calendar_retry_at = time.time() + 3600.0
+        ctrl.settings.market_calendar_retry_at = time.time() + 3600.0
+        ctrl.settings.calendar_failure_count = 4
+        ctrl.settings.market_calendar_failure_count = 3
+        FakeMarketCalendarDialog.values_to_return = {
+            "market_status_enabled": ctrl.settings.market_status_enabled,
+            "auto_update_calendar": True,
+        }
+        FakeMarketCalendarDialog.check_requested = False
+        FakeMarketCalendarDialog.import_sge_requested = False
+        FakeMarketCalendarDialog.restore_sge_requested = False
+        with patch("goldpulse.app.MarketCalendarDialog", FakeMarketCalendarDialog):
+            ctrl._on_market_calendar_center_triggered()
+        self.assertEqual(ctrl.settings.calendar_retry_at, 0.0)
+        self.assertEqual(ctrl.settings.market_calendar_retry_at, 0.0)
+        self.assertEqual(ctrl.settings.calendar_failure_count, 0)
+        self.assertEqual(ctrl.settings.market_calendar_failure_count, 0)
+
+    def test_auto_calendar_menu_toggle_clears_failure_backoff(self):
+        ctrl = self.controller
+        ctrl.settings.calendar_retry_at = time.time() + 3600.0
+        ctrl.settings.market_calendar_retry_at = time.time() + 3600.0
+        ctrl.settings.calendar_failure_count = 4
+        ctrl.settings.market_calendar_failure_count = 3
+        with patch("goldpulse.calendar_update.QTimer.singleShot"):
+            ctrl._on_auto_update_calendar_toggled(True)
+        self.assertEqual(ctrl.settings.calendar_retry_at, 0.0)
+        self.assertEqual(ctrl.settings.market_calendar_retry_at, 0.0)
+        self.assertEqual(ctrl.settings.calendar_failure_count, 0)
+        self.assertEqual(ctrl.settings.market_calendar_failure_count, 0)
+
+    def test_unified_check_summary_detects_same_date_coverage_change(self):
+        ctrl = self.controller
+        ctrl._calendar_center_before = (
+            ("2026-12-28", "2027-12-31"),
+            {
+                "comex": ("2026-12-28", "2027-12-31", ""),
+                "lbma": ("2026-12-28", "2027-12-31", ""),
+            },
+        )
+        after = (
+            ("2026-12-28", "2027-12-31"),
+            {
+                "comex": ("2026-12-28", "2028-12-31", ""),
+                "lbma": ("2026-12-28", "2027-12-31", ""),
+            },
+        )
+        ctrl._calendar_center_checking = True
+        ctrl.settings.calendar_last_error = ""
+        ctrl.settings.market_calendar_last_error = ""
+        with patch.object(
+            ctrl, "_calendar_center_snapshot", return_value=after
+        ), patch.object(ctrl, "_show_info") as show:
+            ctrl._finish_unified_calendar_check()
+        summary = show.call_args.args[1]
+        self.assertIn("comex", summary)
+        self.assertIn("上金所休市日历已是最新", summary)
 
     def test_global_calendar_coverage_warning_signature(self):
         ctrl = self.controller
@@ -2246,6 +2437,21 @@ class UiTests(unittest.TestCase):
         self.assertEqual(ctrl.settings.alert_upper, 770.0)
         self.assertTrue(ctrl.settings.alert_upper_latched)
         self.assertEqual(self.store.load().alert_snooze_until, 0.0)
+
+    def test_hidden_window_resumes_feed_when_alerts_are_armed(self):
+        ctrl = self.controller
+        ctrl.hide_window()
+        self.assertTrue(ctrl.feed._paused)
+        set_alert_via_dialog(ctrl, upper=800.0)
+        self.assertFalse(ctrl.feed._paused)
+        ctrl._on_alert_paused_toggled(True)
+        self.assertTrue(ctrl.feed._paused)
+        ctrl._on_alert_paused_toggled(False)
+        self.assertFalse(ctrl.feed._paused)
+        ctrl._set_alert_snooze_until(time.time() + 60.0)
+        self.assertTrue(ctrl.feed._paused)
+        ctrl._on_alert_snooze_clear()
+        self.assertFalse(ctrl.feed._paused)
 
     def test_calendar_fetch_from_github_updates_user_file(self):
         ctrl = self.controller
@@ -2378,11 +2584,31 @@ class UiTests(unittest.TestCase):
             ctrl._auto_check_calendar()
         start.assert_not_called()
 
+    def test_calendar_check_ignores_etag_without_local_override(self):
+        ctrl = self.controller
+        ctrl.settings.calendar_etag = '"etag-stale"'
+        seen: dict[str, str] = {}
+
+        def fake_fetch(etag: str = "", timeout: float = 8.0) -> dict:
+            seen["etag"] = etag
+            return {"unchanged": True, "etag": etag}
+
+        with patch(
+            "goldpulse.calendar_update.fetch_verified_calendar",
+            side_effect=fake_fetch,
+        ):
+            ctrl._start_calendar_check(silent=True)
+            deadline = time.time() + 3.0
+            while ctrl._calendar_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertEqual(seen["etag"], "")
+
     def test_calendar_near_expiry_warning(self):
         ctrl = self.controller
         ctrl._calendar_warned = False
         ctrl.tray = MagicMock()
-        latest = (datetime.now() + timedelta(days=5)).date()
+        latest = (datetime(2026, 12, 23) + timedelta(days=5)).date()
         with patch(
             "goldpulse.app.calendar_status",
             return_value={
@@ -2397,6 +2623,23 @@ class UiTests(unittest.TestCase):
         message = ctrl.tray.showMessage.call_args.args[1]
         self.assertIn("还剩 5 天", message)
         self.assertIn("自动检查", message)
+
+    def test_calendar_expiry_warning_uses_toast_without_tray(self):
+        ctrl = self.controller
+        ctrl._calendar_warned = False
+        ctrl.tray = None
+        latest = (datetime(2026, 12, 23) + timedelta(days=5)).date()
+        with patch(
+            "goldpulse.app.calendar_status",
+            return_value={
+                "expired": False,
+                "error": None,
+                "latest": latest,
+            },
+        ), patch.object(ctrl, "_toast_fallback") as toast:
+            ctrl._warn_calendar_if_needed()
+        toast.assert_called_once()
+        self.assertIn("还剩 5 天", toast.call_args.args[1])
 
     def test_market_calendar_auto_update_applies_newer_remote(self):
         ctrl = self.controller
@@ -2429,6 +2672,28 @@ class UiTests(unittest.TestCase):
         self.assertTrue(ctrl.settings.market_calendar_last_check)
         notify.assert_called_once()
         self.assertIn("全球市场日历", notify.call_args.args[0])
+
+    def test_market_calendar_check_ignores_etag_without_local_override(self):
+        ctrl = self.controller
+        ctrl.settings.market_calendar_etags = {"comex": '"etag-stale"'}
+        seen: dict[str, str] = {}
+
+        def fake_fetch(
+            market_id: str, etag: str = "", timeout: float = 8.0
+        ) -> dict:
+            seen[market_id] = etag
+            return {"market_id": market_id, "unchanged": True, "etag": etag}
+
+        with patch(
+            "goldpulse.market_calendar_update.fetch_verified_market_calendar",
+            side_effect=fake_fetch,
+        ):
+            ctrl._start_market_calendar_check(silent=True)
+            deadline = time.time() + 3.0
+            while ctrl._market_calendar_checking and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.005)
+        self.assertEqual(seen["comex"], "")
 
     def test_market_calendar_auto_update_accepts_later_coverage_same_date(self):
         ctrl = self.controller
@@ -2567,6 +2832,76 @@ class UiTests(unittest.TestCase):
                 else:
                     os.environ[name] = value
 
+    def test_settings_import_clears_volatile_state_and_applies_market_ui(self):
+        ctrl = self.controller
+        export_path = Path(self._tmp.name) / "volatile-export.json"
+        ctrl.settings.update_etag = '"u1"'
+        ctrl.settings.calendar_etag = '"c1"'
+        ctrl.settings.market_calendar_etags = {"comex": '"m1"'}
+        ctrl.settings.market_alert_sent = {"k": "v"}
+        ok, _message = ctrl._export_settings_to(export_path)
+        self.assertTrue(ok)
+        data = json.loads(export_path.read_text(encoding="utf-8"))
+        for key in (
+            "update_etag",
+            "calendar_etag",
+            "market_calendar_etags",
+            "market_alert_sent",
+        ):
+            self.assertNotIn(key, data["settings"])
+
+        incoming = Path(self._tmp.name) / "incoming-market-settings.json"
+        incoming.write_text(
+            json.dumps(
+                {
+                    "settings": {
+                        "market_status_markets": ["lbma"],
+                        "market_status_show_full": False,
+                        "market_status_show_minimal": True,
+                        "alert_upper": 800.0,
+                        "calendar_etag": '"should-not-import"',
+                        "market_calendar_etags": {"comex": '"should-not-import"'},
+                        "market_alert_sent": {"x": "y"},
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ctrl.hide_window()
+        self.assertTrue(ctrl.feed._paused)
+        with patch("goldpulse.settings_actions.autostart_supported", return_value=False):
+            ok, message = ctrl._import_settings_from(incoming)
+        self.assertTrue(ok, message)
+        self.assertIs(ctrl.window._settings, ctrl.settings)
+        self.assertEqual(
+            ctrl.window.card.market_strip.selected_markets(), ["lbma"]
+        )
+        self.assertEqual(ctrl.settings.calendar_etag, "")
+        self.assertEqual(ctrl.settings.market_calendar_etags, {})
+        self.assertEqual(ctrl.settings.market_alert_sent, {})
+        self.assertFalse(ctrl.feed._paused)
+        self.assertFalse(ctrl.settings.market_status_show_full)
+
+    def test_settings_import_rejects_malformed_envelope_and_accepts_bom(self):
+        ctrl = self.controller
+        bad = Path(self._tmp.name) / "bad-settings.json"
+        bad.write_text(
+            json.dumps({"application": "GoldPulse", "settings": []}),
+            encoding="utf-8",
+        )
+        ok, message = ctrl._import_settings_from(bad)
+        self.assertFalse(ok)
+        self.assertIn("settings", message)
+        bom = Path(self._tmp.name) / "bom-settings.json"
+        bom.write_text(
+            json.dumps({"settings": {"refresh_seconds": 15}}, ensure_ascii=False),
+            encoding="utf-8-sig",
+        )
+        with patch("goldpulse.settings_actions.autostart_supported", return_value=False):
+            ok, message = ctrl._import_settings_from(bom)
+        self.assertTrue(ok, message)
+        self.assertEqual(ctrl.settings.refresh_seconds, 15)
     def test_proxy_test_thread_and_result_feedback(self):
         ctrl = self.controller
         with patch("goldpulse.settings_actions.threading.Thread") as thread:

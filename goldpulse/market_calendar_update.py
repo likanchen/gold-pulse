@@ -22,8 +22,11 @@ from .calendar_update import (
 from .global_markets import (
     MarketCalendarError,
     clear_market_cache,
+    has_market_override,
     list_markets,
+    market_file_order,
     market_info,
+    market_order,
     parse_market_calendar_text,
 )
 from .market import now_beijing
@@ -136,19 +139,7 @@ def verify_market_calendar_signature(text: str, signature_text: str) -> bool:
 def _market_calendar_order(info: dict[str, Any]) -> tuple[str, str, str]:
     """Order market data by update date, coverage end and last schedule version."""
 
-    coverage = info.get("coverage")
-    coverage_end = (
-        str(coverage[1])
-        if isinstance(coverage, list) and len(coverage) == 2
-        else ""
-    )
-    versions = info.get("schedule_versions")
-    last_version = (
-        str(versions[-1])
-        if isinstance(versions, list) and versions
-        else ""
-    )
-    return (str(info.get("updated_at") or ""), coverage_end, last_version)
+    return market_order(info)
 
 
 def fetch_verified_market_calendar(
@@ -239,9 +230,13 @@ class MarketCalendarUpdateMixin:
                 return
             for market_id in market_ids:
                 try:
+                    etag = str(etags.get(market_id, ""))
+                    if etag and not has_market_override(market_id):
+                        # 本机已没有对应覆盖文件；304 无法恢复它，必须无条件重取。
+                        etag = ""
                     result = fetch_verified_market_calendar(
                         market_id,
-                        etag=str(etags.get(market_id, "")),
+                        etag=etag,
                         timeout=8.0,
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -281,9 +276,9 @@ class MarketCalendarUpdateMixin:
             if not isinstance(item, dict):
                 continue
             etag = str(item.get("etag") or "")
-            if etag:
-                etags[str(market_id)] = etag[:256]
             if item.get("unchanged"):
+                if etag:
+                    etags[str(market_id)] = etag[:256]
                 continue
             text = item.get("text")
             info = item.get("info")
@@ -295,12 +290,17 @@ class MarketCalendarUpdateMixin:
             except MarketCalendarError as exc:
                 error_map[str(market_id)] = str(exc)
                 continue
-            if _market_calendar_order(info) <= _market_calendar_order(current):
+            current_order = (
+                market_file_order(str(market_id))
+                if str(market_id) == "sge"
+                else _market_calendar_order(current)
+            )
+            if _market_calendar_order(info) <= current_order:
                 log.info(
                     "远端市场日历 %s 不比当前新（%s <= %s），忽略",
                     market_id,
                     _market_calendar_order(info),
-                    _market_calendar_order(current),
+                    current_order,
                 )
                 continue
             target = self.store.home / "market_calendars" / f"{market_id}.json"
@@ -310,8 +310,12 @@ class MarketCalendarUpdateMixin:
                 error_map[str(market_id)] = f"写入失败：{exc}"
                 continue
             updated.append(str(market_id))
+            if etag:
+                etags[str(market_id)] = etag[:256]
         if updated:
             clear_market_cache()
+            if hasattr(self, "_apply_market_status_settings"):
+                self._apply_market_status_settings()
             names = []
             for market_id in updated:
                 try:

@@ -241,6 +241,20 @@ static class UpdateHelper
         }
     }
 
+    private static void PreserveUninstallerFiles()
+    {
+        if (string.IsNullOrEmpty(_oldDir) || !Directory.Exists(_oldDir))
+        {
+            return;
+        }
+        foreach (string file in Directory.GetFiles(_oldDir, "unins*.*"))
+        {
+            string name = Path.GetFileName(file);
+            File.Copy(file, Path.Combine(_installDir, name), true);
+            Log("preserved uninstaller file: " + name);
+        }
+    }
+
     private static int Main(string[] args)
     {
         try
@@ -289,6 +303,7 @@ static class UpdateHelper
                 {
                     throw new Exception("staged app did not produce executable");
                 }
+                PreserveUninstallerFiles();
             }
             catch
             {

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,7 +21,11 @@ from goldpulse.history import (  # noqa: E402
     record_daily_price,
     save_daily_history,
 )
-from goldpulse.netcheck import _mask_proxy, probe_proxy  # noqa: E402
+from goldpulse.netcheck import (  # noqa: E402
+    _mask_proxy,
+    probe_proxy,
+    strip_proxy_credentials,
+)
 from goldpulse import notify  # noqa: E402
 
 
@@ -48,6 +52,23 @@ class DailyHistoryTests(unittest.TestCase):
         self.assertIn("2026-12-23", history)
         self.assertFalse(record_daily_price(history, "bad", "10:00", 779.0))
         self.assertFalse(record_daily_price(history, "2026-12-23", "10:00", -1))
+
+    def test_older_fallback_quote_does_not_overwrite_close(self):
+        history: dict = {}
+        record_daily_price(
+            history, "2026-12-23", "13:50", 779.0, high=780.0, low=778.0
+        )
+        self.assertTrue(
+            record_daily_price(
+                history, "2026-12-23", "12:53", 778.0, high=779.0, low=777.0
+            )
+        )
+        entry = history["2026-12-23"]
+        self.assertEqual(entry["close"], 779.0)
+        self.assertEqual(entry["last_time"], "13:50")
+        self.assertEqual(entry["samples"], 2)
+        self.assertEqual(entry["high"], 780.0)
+        self.assertEqual(entry["low"], 777.0)
 
     def test_save_load_roundtrip_and_corrupt_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,6 +99,9 @@ class DailyHistoryTests(unittest.TestCase):
                 parsed = list(csv.reader(handle))
             self.assertEqual(parsed[0][0], "date")
             self.assertEqual(parsed[1][0], "2026-12-22")
+            self.assertEqual(parsed[0][-2:], ["change", "change_pct"])
+            self.assertEqual(parsed[1][-2:], ["", ""])
+            self.assertEqual(parsed[-1][-2], "-3.00")
             alerts_csv = Path(tmp) / "alerts.csv"
             alerts = [
                 {"time": "2026-12-23 10:00:00", "kind": "upper", "source": "AU9999", "price": 780.0, "target": 780.0, "muted": True}
@@ -94,6 +118,10 @@ class ProxyCheckTests(unittest.TestCase):
         self.assertEqual(_mask_proxy(""), "系统默认网络")
         self.assertEqual(_mask_proxy("http://user:pass@127.0.0.1:7890"), "http://***@127.0.0.1:7890")
         self.assertEqual(_mask_proxy("http://127.0.0.1:7890"), "http://127.0.0.1:7890")
+        self.assertEqual(_mask_proxy("http://[::1]:7890"), "http://[::1]:7890")
+        self.assertEqual(
+            strip_proxy_credentials("http://[::1]:7890"), "http://[::1]:7890"
+        )
 
     def test_probe_proxy_rejects_invalid_url_without_network(self):
         ok, message = probe_proxy("ftp://example.com")
@@ -139,17 +167,28 @@ class WindowsToastTests(unittest.TestCase):
                 self.assertFalse(notify.show_windows_toast("标题", "内容"))
                 popen.assert_not_called()
 
+        process = MagicMock()
+        process.wait.return_value = 0
         with patch.dict(os.environ, {"QT_QPA_PLATFORM": "windows"}, clear=False), \
                 patch("goldpulse.notify.toast_available", return_value=True), \
-                patch("goldpulse.notify.subprocess.Popen", return_value=object()) as popen:
+                patch("goldpulse.notify.subprocess.Popen", return_value=process) as popen:
             os.environ.pop("GOLDPULSE_DISABLE_TOAST", None)
             self.assertTrue(notify.show_windows_toast("标题", "内容"))
+            process.wait.assert_called_once_with(timeout=8)
             args, kwargs = popen.call_args
             self.assertEqual(args[0][0], "powershell.exe")
             self.assertIn("ToastNotificationManager", args[0][-1])
             self.assertEqual(kwargs["env"]["GOLDPULSE_TOAST_TITLE"], "标题")
             self.assertEqual(kwargs["env"]["GOLDPULSE_TOAST_BODY"], "内容")
             self.assertNotIn("shell", kwargs)
+
+        process = MagicMock()
+        process.wait.return_value = 1
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "windows"}, clear=False), \
+                patch("goldpulse.notify.toast_available", return_value=True), \
+                patch("goldpulse.notify.subprocess.Popen", return_value=process):
+            os.environ.pop("GOLDPULSE_DISABLE_TOAST", None)
+            self.assertFalse(notify.show_windows_toast("标题", "内容"))
 
 
 if __name__ == "__main__":

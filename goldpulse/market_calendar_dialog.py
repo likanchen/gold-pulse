@@ -244,37 +244,13 @@ class MarketCalendarDialog(QDialog):
         self._check_timer.setInterval(300)
         self._check_timer.timeout.connect(self._poll_check)
 
-        sge_status = calendar_status()
-        self.sge_label = QLabel(
-            "上金所休市日历（行情休市判断）："
-            f"覆盖 {sge_status.get('earliest')} 至 {sge_status.get('latest')}，"
-            f"更新 {sge_status.get('updated_at') or '未记录'}，"
-            f"来源 {sge_status.get('source') or '未记录'}"
-            + (
-                f"；错误：{sge_status.get('error')}"
-                if sge_status.get("error")
-                else ""
-            )
-        )
+        self.sge_label = QLabel()
         self.sge_label.setWordWrap(True)
         layout.addWidget(self.sge_label)
-        last_check = QLabel(
-            "上次检查："
-            f"上金所 {settings.calendar_last_check or '未记录'}；"
-            f"全球市场 {settings.market_calendar_last_check or '未记录'}"
-            + (
-                f"；上金所错误：{settings.calendar_last_error}"
-                if settings.calendar_last_error
-                else ""
-            )
-            + (
-                f"；市场错误：{settings.market_calendar_last_error}"
-                if settings.market_calendar_last_error
-                else ""
-            )
-        )
-        last_check.setWordWrap(True)
-        layout.addWidget(last_check)
+        self.last_check_label = QLabel()
+        self.last_check_label.setWordWrap(True)
+        layout.addWidget(self.last_check_label)
+        self._refresh_calendar_labels()
         advanced = QLabel("高级：手动导入/恢复上金所休市日历")
         advanced.setStyleSheet("color: #98A39E;")
         layout.addWidget(advanced)
@@ -300,6 +276,35 @@ class MarketCalendarDialog(QDialog):
         return tab
 
     # ---- data helpers -----------------------------------------------------
+    def _refresh_calendar_labels(self) -> None:
+        sge_status = calendar_status()
+        self.sge_label.setText(
+            "上金所休市日历（行情休市判断）："
+            f"覆盖 {sge_status.get('earliest')} 至 {sge_status.get('latest')}，"
+            f"更新 {sge_status.get('updated_at') or '未记录'}，"
+            f"来源 {sge_status.get('source') or '未记录'}"
+            + (
+                f"；错误：{sge_status.get('error')}"
+                if sge_status.get("error")
+                else ""
+            )
+        )
+        self.last_check_label.setText(
+            "上次检查："
+            f"上金所 {self._settings.calendar_last_check or '未记录'}；"
+            f"全球市场 {self._settings.market_calendar_last_check or '未记录'}"
+            + (
+                f"；上金所错误：{self._settings.calendar_last_error}"
+                if self._settings.calendar_last_error
+                else ""
+            )
+            + (
+                f"；市场错误：{self._settings.market_calendar_last_error}"
+                if self._settings.market_calendar_last_error
+                else ""
+            )
+        )
+
     def _market_coverage_summary(self) -> str:
         try:
             infos = list_markets()
@@ -415,7 +420,12 @@ class MarketCalendarDialog(QDialog):
             return
         self._check_timer.stop()
         self._refresh_market_table()
+        self._refresh_calendar_labels()
         self.check_status_label.setText("检查完成；请查看结果提示。")
+
+    def done(self, result: int) -> None:
+        self._check_timer.stop()
+        super().done(result)
 
     def _refresh_market_table(self) -> None:
         rows = self._market_rows()
@@ -432,6 +442,7 @@ class MarketCalendarDialog(QDialog):
     def _open_details(self) -> None:
         dialog = MarketDetailDialog(self)
         dialog.exec()
+        dialog.deleteLater()
 
     def _request_import_sge(self) -> None:
         self.import_sge_requested = True

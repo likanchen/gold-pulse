@@ -112,13 +112,20 @@ def _extend_holiday_calendar(
     coverage = payload.get("coverage", ["", ""])
     current_end = date.fromisoformat(str(coverage[1])).year
     added_years: list[int] = []
+    expected_year = current_end + 1
     for year in sorted(source_data):
-        if year <= current_end:
-            continue
-        labels, no_night_new = generators.generate_sge_year(source_data[year])
+        if year != expected_year:
+            break
+        try:
+            labels, no_night_new = generators.generate_sge_year(
+                source_data[year], expected_year=year
+            )
+        except ValueError:
+            break
         holidays.update(labels)
         no_night.update(no_night_new)
         added_years.append(year)
+        expected_year += 1
     if not added_years:
         return payload
     latest_year = max(added_years)
@@ -158,7 +165,7 @@ def update_all(
                 HOLIDAY_CN.format(year=year), timeout=20.0, optional=True
             )
             if text is None:
-                continue
+                break
             source_data[year] = json.loads(text)
         updated = _extend_holiday_calendar(payload, source_data, today)
         if updated != payload:
@@ -215,7 +222,7 @@ def update_all(
         for year in range(end_year + 1, target_year + 1):
             generated = generator(year)
             if not generated:
-                continue
+                break
             if _merge_market_year(payload, year, generated, today):
                 changed = True
         if not changed:
@@ -244,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--markets", help="comma-separated subset of market ids / sge_holidays")
     args = parser.parse_args(argv)
+    if not args.dry_run and args.key is None:
+        parser.error("--key is required unless --dry-run is used")
     markets = (
         {item.strip() for item in args.markets.split(",") if item.strip()}
         if args.markets

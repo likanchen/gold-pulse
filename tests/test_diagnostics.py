@@ -26,12 +26,14 @@ class DiagnosticsTests(unittest.TestCase):
             r"profile=C:\Users\alice\Documents\secret.txt" "\n"
             "proxy=http://alice:supersecret@127.0.0.1:7890\n"
             "proxy2=socks5://bob:token@proxy.local:1080\n"
+            "proxy3=http://onlyuser@proxy.local:1080\n"
         )
         with patch.dict(os.environ, {"USERPROFILE": r"C:\Users\alice"}):
             result = sanitize_diagnostic_text(text, home=home)
         self.assertNotIn("alice", result)
         self.assertNotIn("supersecret", result)
         self.assertNotIn("token", result)
+        self.assertNotIn("onlyuser", result)
         self.assertIn("<GOLDPULSE_HOME>", result)
         self.assertIn("http://***@127.0.0.1:7890", result)
         self.assertIn("socks5://***@proxy.local:1080", result)

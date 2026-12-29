@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -110,6 +111,24 @@ def make_update(*, sha: str = SHA_A, name: str = ASSET, url: str = ASSET_URL,
     )
 
 
+def make_manifest_text(
+    *, version: str = "2.0.0", asset: str | None = None, sha: str = SHA_A
+) -> str:
+    payload = {
+        "schema": 1,
+        "version": version,
+        "asset": asset or f"GoldPulse-portable-v{version}.zip",
+        "sha256": sha,
+    }
+    return json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ) + "\n"
+
+
+def manifest_signature_text(text: str) -> str:
+    return base64.b64encode(sign_for_test(text.encode("utf-8"))).decode("ascii")
+
+
 def make_payload(*, version: str = "2.0.0", digest: str | None = "sha256:" + SHA_A,
                  include_checksum_asset: bool = False) -> dict:
     asset = {
@@ -144,6 +163,17 @@ def make_payload(*, version: str = "2.0.0", digest: str | None = "sha256:" + SHA
             ),
         }
     )
+    for name in ("update_manifest.json", "update_manifest.json.sig"):
+        assets.append(
+            {
+                "name": name,
+                "size": 100,
+                "browser_download_url": (
+                    f"https://github.com/likanchen/gold-pulse/releases/download/v{version}/"
+                    f"{name}"
+                ),
+            }
+        )
     return {
         "tag_name": f"v{version}",
         "name": f"GoldPulse v{version}",
@@ -240,8 +270,13 @@ class ReleaseParsingTests(KeyPatchedTestCase):
 
     def test_fetch_latest_update_with_asset_digest(self):
         payload = make_payload()
+        manifest_text = make_manifest_text()
 
         def fake(url, timeout=8.0):
+            if url.endswith("update_manifest.json.sig"):
+                return manifest_signature_text(manifest_text)
+            if url.endswith("update_manifest.json"):
+                return manifest_text
             if url.endswith(".sig"):
                 return SIG_TEXT
             self.assertEqual(url, RELEASES_API_URL)
@@ -253,15 +288,20 @@ class ReleaseParsingTests(KeyPatchedTestCase):
         self.assertEqual(info.sha256, SHA_A)
         self.assertTrue(info.signature)
         http.assert_any_call(RELEASES_API_URL, 8.0)
-        self.assertEqual(http.call_count, 2)
+        self.assertEqual(http.call_count, 4)
 
     def test_fetch_latest_update_uses_sha256sums_fallback(self):
         payload = make_payload(digest=None, include_checksum_asset=True)
         checksum_text = f"{SHA_B}  {ASSET}\n{'c' * 64}  other.zip\n"
+        manifest_text = make_manifest_text(sha=SHA_B)
 
         def fake(url, timeout=8.0):
             if url == RELEASES_API_URL:
                 return json.dumps(payload)
+            if url.endswith("update_manifest.json.sig"):
+                return manifest_signature_text(manifest_text)
+            if url.endswith("update_manifest.json"):
+                return manifest_text
             if url.endswith(".sig"):
                 return SIG_TEXT
             self.assertTrue(url.endswith("SHA256SUMS.txt"))
@@ -270,7 +310,28 @@ class ReleaseParsingTests(KeyPatchedTestCase):
         with patch("goldpulse.updater._http_get_text", side_effect=fake) as http:
             info = fetch_latest_update("1.9.0")
         self.assertEqual(info.sha256, SHA_B)
-        self.assertEqual(http.call_count, 3)
+        self.assertEqual(http.call_count, 5)
+
+    def test_fetch_rejects_manifest_mismatch_and_bad_manifest_signature(self):
+        payload = make_payload()
+        for manifest_text, signature_text in (
+            (make_manifest_text(version="1.9.9"), manifest_signature_text(make_manifest_text(version="1.9.9"))),
+            (make_manifest_text(asset="other.zip"), manifest_signature_text(make_manifest_text(asset="other.zip"))),
+            (make_manifest_text(sha=SHA_B), manifest_signature_text(make_manifest_text(sha=SHA_B))),
+            (make_manifest_text(), manifest_signature_text(make_manifest_text(sha=SHA_B))),
+        ):
+            def fake(url, timeout=8.0, manifest_text=manifest_text, signature_text=signature_text):
+                if url.endswith("update_manifest.json.sig"):
+                    return signature_text
+                if url.endswith("update_manifest.json"):
+                    return manifest_text
+                if url.endswith(".sig"):
+                    return SIG_TEXT
+                return json.dumps(payload)
+
+            with patch("goldpulse.updater._http_get_text", side_effect=fake):
+                with self.assertRaises(UpdateError):
+                    fetch_latest_update("1.9.0")
 
     def test_fetch_latest_update_requires_checksum_and_skips_when_current(self):
         payload = make_payload(digest=None, include_checksum_asset=False)
@@ -495,13 +556,23 @@ class SignatureAndNoticeTests(KeyPatchedTestCase):
             )
         self.assertIsNone(info)
         self.assertEqual(state["etag"], "etag-old")
+        self.assertTrue(state["not_modified"])
         conditional.assert_called_once_with(RELEASES_API_URL, 8.0, "etag-old")
 
         payload = make_payload()
+        manifest_text = make_manifest_text()
+
+        def fake(url, timeout=8.0):
+            if url.endswith("update_manifest.json.sig"):
+                return manifest_signature_text(manifest_text)
+            if url.endswith("update_manifest.json"):
+                return manifest_text
+            return SIG_TEXT
+
         with patch(
             "goldpulse.updater._http_get_text_conditional",
             return_value=(json.dumps(payload), "etag-new"),
-        ), patch("goldpulse.updater._http_get_text", return_value=SIG_TEXT):
+        ), patch("goldpulse.updater._http_get_text", side_effect=fake):
             state = {}
             info = fetch_latest_update("1.9.0", etag="etag-old", state=state)
         self.assertIsNotNone(info)
@@ -560,6 +631,31 @@ class SignatureAndNoticeTests(KeyPatchedTestCase):
             self.assertFalse(log.exists())
             self.assertTrue(any(item.startswith("stage:") for item in removed))
             self.assertTrue(any(item.startswith("rotate:") for item in removed))
+
+    def test_cleanup_ages_backups_by_name_and_respects_pending_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / "store"
+            updates = store / "updates"
+            updates.mkdir(parents=True)
+            install = root / "GoldPulse"
+            install.mkdir()
+            old_stamp = "20000101000000000"
+            now_stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")[:-3]
+            old_backup = install.parent / f"GoldPulse.old-{old_stamp}"
+            fresh_backup = install.parent / f"GoldPulse.old-{now_stamp}"
+            old_backup.mkdir()
+            fresh_backup.mkdir()
+            # 目录的 mtime 是旧安装目录的时间，不能作为备份创建时间。
+            os.utime(fresh_backup, (1000, 1000))
+            os.utime(old_backup, (1000, 1000))
+            (updates / "pending_update.json").write_text("{}", encoding="utf-8")
+            cleanup_update_artifacts(store, install)
+            self.assertTrue(old_backup.exists())
+            (updates / "pending_update.json").unlink()
+            cleanup_update_artifacts(store, install)
+            self.assertFalse(old_backup.exists())
+            self.assertTrue(fresh_backup.exists())
 
     def test_update_helper_source_contains_ready_result_and_rollback_markers(self):
         source = (ROOT / "tools" / "UpdateHelper.cs").read_text(encoding="utf-8")
@@ -712,6 +808,8 @@ class InstallerHelperTests(KeyPatchedTestCase):
             install = root / "install" / "GoldPulse"
             (install / "_internal").mkdir(parents=True)
             (install / "GoldPulse.exe").write_bytes(b"old-exe")
+            (install / "unins000.exe").write_bytes(b"old-uninstaller")
+            (install / "unins000.dat").write_bytes(b"old-uninstall-data")
             updates = root / "home" / "updates"
             stage_root = updates / "stage-v2.0.0"
             (stage_root / "GoldPulse").mkdir(parents=True)
@@ -738,6 +836,12 @@ class InstallerHelperTests(KeyPatchedTestCase):
                 self.assertFalse((install / "GoldPulse.exe").exists())
                 self.assertEqual(
                     (install / "UpdateDummy.exe").read_bytes(), dummy.read_bytes()
+                )
+                self.assertEqual(
+                    (install / "unins000.exe").read_bytes(), b"old-uninstaller"
+                )
+                self.assertEqual(
+                    (install / "unins000.dat").read_bytes(), b"old-uninstall-data"
                 )
                 self.assertFalse(list(install.parent.glob("GoldPulse.old-*")))
                 log = (updates / "apply_update.log").read_text(encoding="utf-8")

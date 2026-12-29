@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from datetime import date
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor
@@ -37,7 +36,7 @@ from .global_markets import (
     market_coverage_status,
     market_statuses,
 )
-from .market import BEIJING_TZ
+from .market import BEIJING_TZ, now_beijing
 from .market_status_ui import MARKET_SHORT_NAMES
 from .settings import ALLOWED_INTERVALS, Settings
 from .updater import UpdateInfo
@@ -567,20 +566,7 @@ class MarketDetailDialog(QDialog):
         title.setWordWrap(True)
         layout.addWidget(title)
 
-        infos = list_markets()
-        warnings = []
-        for info in infos:
-            market_id = str(info.get("id") or "")
-            if not market_id:
-                continue
-            status = market_coverage_status(market_id, date.today())
-            if status["level"] != "ok":
-                if status["level"] == "expired":
-                    warnings.append(f"{market_id} 已过期（覆盖至 {status['coverage_end']}）")
-                else:
-                    warnings.append(
-                        f"{market_id} 剩余 {status['days_left']} 天（覆盖至 {status['coverage_end']}）"
-                    )
+        warnings = self._coverage_warnings()
         self.summary_label = QLabel(
             "覆盖提醒：" + "；".join(warnings)
             if warnings
@@ -629,6 +615,13 @@ class MarketDetailDialog(QDialog):
     def refresh(self) -> None:
         infos = list_markets()
         info_by_id = {str(info.get("id") or ""): info for info in infos}
+        warnings = self._coverage_warnings(infos)
+        self.summary_label.setText(
+            "覆盖提醒：" + "；".join(warnings)
+            if warnings
+            else "所有已接入市场的日历都在覆盖期内。"
+        )
+        self.summary_label.setStyleSheet("color: #F08A65;" if warnings else "")
         statuses = market_statuses()
         self.table.setRowCount(len(statuses))
         for row, status in enumerate(statuses):
@@ -700,6 +693,27 @@ class MarketDetailDialog(QDialog):
                     )
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
+
+    @staticmethod
+    def _coverage_warnings(infos: list[dict] | None = None) -> list[str]:
+        warnings: list[str] = []
+        today = now_beijing().date()
+        for info in infos if infos is not None else list_markets():
+            market_id = str(info.get("id") or "")
+            if not market_id:
+                continue
+            status = market_coverage_status(market_id, today)
+            if status["level"] != "ok":
+                if status["level"] == "expired":
+                    warnings.append(
+                        f"{market_id} 已过期（覆盖至 {status['coverage_end']}）"
+                    )
+                else:
+                    warnings.append(
+                        f"{market_id} 剩余 {status['days_left']} 天"
+                        f"（覆盖至 {status['coverage_end']}）"
+                    )
+        return warnings
 
 
 class HistoryDialog(QDialog):

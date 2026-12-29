@@ -182,6 +182,11 @@ class CalendarUpdateMixin:
         self._sync_menu_checks()
         self._calendar_next_check_at = 0.0
         if checked:
+            self.settings.calendar_retry_at = 0.0
+            self.settings.calendar_failure_count = 0
+            self.settings.market_calendar_retry_at = 0.0
+            self.settings.market_calendar_failure_count = 0
+            self._save_settings()
             QTimer.singleShot(100, self._auto_check_calendar)
             if hasattr(self, "_auto_check_market_calendars"):
                 if hasattr(self, "_market_calendar_next_check_at"):
@@ -194,6 +199,10 @@ class CalendarUpdateMixin:
         self._calendar_checking = True
         self._calendar_check_silent = bool(silent)
         etag = str(self.settings.calendar_etag or "")
+        if etag:
+            user_path = self.store.home / "holidays.json"
+            if not user_path.is_file() or calendar_status().get("error"):
+                etag = ""
         self._calendar_check_etag = etag
         bridge = self.calendar_bridge
 
@@ -223,17 +232,21 @@ class CalendarUpdateMixin:
         if not isinstance(result, dict):
             self._on_calendar_check_failed("日历检查结果无效")
             return
-        self.settings.calendar_last_check = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
-        self.settings.calendar_failure_count = 0
-        self.settings.calendar_retry_at = 0.0
-        self.settings.calendar_last_error = ""
-        self._calendar_next_check_at = time.time() + CALENDAR_CHECK_INTERVAL_SECONDS
         etag = str(result.get("etag") or self._calendar_check_etag or "")
-        if etag:
-            self.settings.calendar_etag = etag[:256]
-        self._save_settings()
-        self._sync_menu_checks()
         if result.get("unchanged"):
+            self.settings.calendar_last_check = now_beijing().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            self.settings.calendar_failure_count = 0
+            self.settings.calendar_retry_at = 0.0
+            self.settings.calendar_last_error = ""
+            self._calendar_next_check_at = (
+                time.time() + CALENDAR_CHECK_INTERVAL_SECONDS
+            )
+            if etag:
+                self.settings.calendar_etag = etag[:256]
+            self._save_settings()
+            self._sync_menu_checks()
             log.info("检查休市日历：远端内容未变化（304）")
             return
         text = result.get("text")
@@ -247,6 +260,17 @@ class CalendarUpdateMixin:
             current.get("updated_at"), current.get("latest")
         )
         if remote_order <= current_order:
+            self.settings.calendar_last_check = now_beijing().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            self.settings.calendar_failure_count = 0
+            self.settings.calendar_retry_at = 0.0
+            self.settings.calendar_last_error = ""
+            self._calendar_next_check_at = (
+                time.time() + CALENDAR_CHECK_INTERVAL_SECONDS
+            )
+            self._save_settings()
+            self._sync_menu_checks()
             log.info(
                 "远端休市日历不比当前新（远端 %s / 当前 %s），不覆盖",
                 remote_order,
@@ -258,6 +282,17 @@ class CalendarUpdateMixin:
         except Exception as exc:  # noqa: BLE001
             self._on_calendar_check_failed(str(exc))
             return
+        self.settings.calendar_last_check = now_beijing().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        self.settings.calendar_failure_count = 0
+        self.settings.calendar_retry_at = 0.0
+        self.settings.calendar_last_error = ""
+        self._calendar_next_check_at = time.time() + CALENDAR_CHECK_INTERVAL_SECONDS
+        if etag:
+            self.settings.calendar_etag = etag[:256]
+        self._save_settings()
+        self._sync_menu_checks()
         log.info(
             "休市日历已自动更新 %s ~ %s（source=%s）",
             status["earliest"],

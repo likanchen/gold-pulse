@@ -1679,7 +1679,6 @@ class Card(QWidget):
         label = QLabel(text)
         label.setFont(theme.ui_font(px, weight))
         label.setStyleSheet(f"color: {color_hex}; background: transparent;")
-        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         return label
 
     # ---- 外部状态接口 -----------------------------------------------------

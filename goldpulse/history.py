@@ -100,9 +100,11 @@ def record_daily_price(
     else:
         existing["high"] = round(max(float(existing["high"]), day_high), 2)
         existing["low"] = round(min(float(existing["low"]), day_low), 2)
-        existing["close"] = round(value, 2)
         existing["samples"] = int(existing.get("samples", 0)) + 1
-        existing["last_time"] = label
+        previous_label = str(existing.get("last_time") or "")
+        if not previous_label or label >= previous_label:
+            existing["close"] = round(value, 2)
+            existing["last_time"] = label
     for old_day in sorted(history)[:-MAX_DAILY_HISTORY_DAYS]:
         history.pop(old_day, None)
     return True
@@ -157,9 +159,22 @@ def export_price_history_csv(path: Path, history: dict[str, dict[str, Any]]) -> 
     with target.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
-            ["date", "open", "high", "low", "close", "samples", "first_time", "last_time"]
+            [
+                "date",
+                "open",
+                "high",
+                "low",
+                "close",
+                "samples",
+                "first_time",
+                "last_time",
+                "change",
+                "change_pct",
+            ]
         )
         for row in rows:
+            change = row.get("change")
+            change_pct = row.get("change_pct")
             writer.writerow(
                 [
                     row["date"],
@@ -170,6 +185,8 @@ def export_price_history_csv(path: Path, history: dict[str, dict[str, Any]]) -> 
                     row["samples"],
                     row["first_time"],
                     row["last_time"],
+                    "" if change is None else f"{float(change):.2f}",
+                    "" if change_pct is None else f"{float(change_pct):.2f}",
                 ]
             )
     return len(rows)

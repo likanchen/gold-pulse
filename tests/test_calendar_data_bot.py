@@ -16,6 +16,7 @@ for entry in (str(ROOT), str(TOOLS)):
 
 import calendar_data_bot as bot  # noqa: E402
 import calendar_generators as generators  # noqa: E402
+from verify_calendar_data import verify_data_dir  # noqa: E402
 
 
 class CalendarGeneratorTests(unittest.TestCase):
@@ -76,6 +77,38 @@ class CalendarGeneratorTests(unittest.TestCase):
         self.assertIn("2025-12-31", no_night)
         self.assertIn("2026-02-13", no_night)
         self.assertNotIn("2026-02-14", no_night)
+
+    def test_sge_generator_rejects_empty_wrong_year_and_foreign_dates(self):
+        with self.assertRaises(ValueError):
+            generators.generate_sge_year({"year": 2028, "days": []})
+        sample = {
+            "year": 2026,
+            "days": [
+                {"name": "元旦", "date": "2026-01-01", "isOffDay": True},
+                {"name": "元旦", "date": "2026-01-02", "isOffDay": True},
+                {"name": "春节", "date": "2026-02-15", "isOffDay": True},
+                {"name": "春节", "date": "2026-02-16", "isOffDay": True},
+                {"name": "春节", "date": "2026-02-17", "isOffDay": True},
+            ],
+        }
+        with self.assertRaises(ValueError):
+            generators.generate_sge_year(sample, expected_year=2027)
+        sample["days"][0]["date"] = "2027-01-01"
+        with self.assertRaises(ValueError):
+            generators.generate_sge_year(sample, expected_year=2026)
+
+    def test_extend_holiday_calendar_stops_before_invalid_feed_year(self):
+        payload = {
+            "coverage": ["2026-01-01", "2027-12-31"],
+            "holidays": {},
+            "no_night_session": [],
+        }
+        updated = bot._extend_holiday_calendar(
+            payload,
+            {2028: {"year": 2028, "days": []}},
+            date(2027, 12, 20),
+        )
+        self.assertEqual(updated["coverage"], ["2026-01-01", "2027-12-31"])
 
     def test_jpx_parser_handles_year_rows_and_open_markers(self):
         html = """
@@ -151,6 +184,24 @@ class CalendarGeneratorTests(unittest.TestCase):
                 markets={"lbma", "dgcx"},
             )
             self.assertEqual(again, [])
+
+    def test_bundled_and_branch_style_calendar_signatures_verify(self):
+        self.assertEqual(verify_data_dir(ROOT / "goldpulse"), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(
+                ROOT / "goldpulse" / "market_calendars",
+                root / "market_calendars",
+            )
+            for name in ("holidays.json", "holidays.json.sig"):
+                shutil.copy2(ROOT / "goldpulse" / name, root / name)
+            self.assertEqual(verify_data_dir(root), [])
+            holiday = root / "holidays.json"
+            holiday.write_text(
+                holiday.read_text(encoding="utf-8") + " ", encoding="utf-8"
+            )
+            errors = verify_data_dir(root)
+            self.assertTrue(any("holidays.json" in item for item in errors))
 
 
 if __name__ == "__main__":

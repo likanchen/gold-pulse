@@ -188,25 +188,54 @@ def parse_mcx_markdown(text: str) -> dict[int, dict[date, dict]]:
     return results
 
 
-def generate_sge_year(data: dict) -> tuple[dict[str, str], set[str]]:
+def generate_sge_year(
+    data: dict, expected_year: int | None = None
+) -> tuple[dict[str, str], set[str]]:
     """Build SGE holiday/no-night sets from holiday-cn's year feed."""
 
-    off_days = sorted(
-        date.fromisoformat(item["date"])
-        for item in data.get("days", [])
-        if isinstance(item, dict)
-        and item.get("isOffDay") is True
-        and isinstance(item.get("date"), str)
-    )
-    year = int(data.get("year") or (off_days[0].year if off_days else 0))
-    labels: dict[str, str] = {}
-    for item in data.get("days", []):
+    if not isinstance(data, dict):
+        raise ValueError("SGE holiday feed must be a JSON object")
+    days = data.get("days")
+    if not isinstance(days, list):
+        raise ValueError("SGE holiday feed is missing days")
+    raw_year = data.get("year")
+    try:
+        year = int(raw_year)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SGE holiday feed is missing year") from exc
+    if expected_year is not None and year != expected_year:
+        raise ValueError(
+            f"SGE holiday feed year {year} does not match requested year {expected_year}"
+        )
+    off_days: list[date] = []
+    for item in days:
         if not isinstance(item, dict) or item.get("isOffDay") is not True:
             continue
-        day = str(item.get("date") or "")
+        try:
+            day = date.fromisoformat(str(item.get("date") or ""))
+        except ValueError as exc:
+            raise ValueError("SGE holiday feed contains an invalid date") from exc
+        if day.year != year:
+            raise ValueError(
+                f"SGE holiday feed date {day.isoformat()} is outside {year}"
+            )
+        off_days.append(day)
+    off_days = sorted(set(off_days))
+    if len(off_days) < 5:
+        raise ValueError("SGE holiday feed contains too few off days")
+    labels: dict[str, str] = {}
+    for item in days:
+        if not isinstance(item, dict) or item.get("isOffDay") is not True:
+            continue
+        try:
+            day = date.fromisoformat(str(item.get("date") or "")).isoformat()
+        except ValueError:
+            continue
         name = str(item.get("name") or "").strip()
         if day and name:
             labels[day] = f"{year} {name}"
+    if not labels:
+        raise ValueError("SGE holiday feed contains no named holidays")
     no_night: set[str] = set()
     blocks: list[list[date]] = []
     for day in off_days:

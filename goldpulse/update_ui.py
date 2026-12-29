@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox, QProgressDialog, QSystemTrayIcon
 
@@ -34,16 +34,35 @@ class UpdateActionsMixin:
     def _auto_check_updates(self) -> None:
         if self._quitting or not self.settings.auto_check_updates:
             return
-        if time.time() < float(self.settings.update_retry_at or 0.0):
+        retry_at = float(self.settings.update_retry_at or 0.0)
+        if time.time() < retry_at:
             log.info(
                 "自动检查更新处于失败退避期，延后到 %s",
                 time.strftime(
                     "%Y-%m-%d %H:%M:%S",
-                    time.localtime(float(self.settings.update_retry_at)),
+                    time.localtime(retry_at),
                 ),
             )
+            self._schedule_update_retry(retry_at)
             return
         self._start_update_check(silent=True)
+
+    def _schedule_update_retry(self, retry_at: float) -> None:
+        if getattr(self, "_update_retry_armed_for", 0.0) == retry_at:
+            return
+        self._update_retry_armed_for = retry_at
+        delay_ms = int(max(0.0, retry_at - time.time()) * 1000) + 500
+        QTimer.singleShot(max(500, delay_ms), self._run_scheduled_update_check)
+
+    def _run_scheduled_update_check(self) -> None:
+        self._update_retry_armed_for = 0.0
+        if self._quitting:
+            return
+        retry_at = float(self.settings.update_retry_at or 0.0)
+        if time.time() < retry_at:
+            self._schedule_update_retry(retry_at)
+            return
+        self._auto_check_updates()
 
     def _on_check_update_triggered(self, checked: bool = False) -> None:
         self._start_update_check(silent=False)
@@ -54,14 +73,20 @@ class UpdateActionsMixin:
         self._update_check_silent = bool(silent)
         self._update_checking = True
         self._last_update_error = ""
+        self._update_check_not_modified = False
         self._sync_menu_checks()
         bridge = self.update_bridge
         current = __version__
-        etag = self.settings.update_etag or ""
+        # 手动检查必须绕过 ETag；启动时若本地没有已发现更新信息，也不应被 304 挡住。
+        etag = (
+            (self.settings.update_etag or "")
+            if bool(silent) and self._update_available is not None
+            else ""
+        )
         self._update_check_etag = etag
 
         def worker() -> None:
-            meta: dict[str, str] = {}
+            meta: dict[str, object] = {}
             try:
                 info = fetch_latest_update(
                     current, timeout=8.0, etag=etag, state=meta
@@ -72,6 +97,7 @@ class UpdateActionsMixin:
                 bridge.check_failed.emit(str(exc) or "检查更新失败")
             else:
                 self._update_check_etag = str(meta.get("etag") or "")
+                self._update_check_not_modified = bool(meta.get("not_modified"))
                 bridge.checked.emit(info)
 
         self._update_thread = threading.Thread(
@@ -81,6 +107,8 @@ class UpdateActionsMixin:
 
     def _on_update_checked(self, info: object) -> None:
         self._update_checking = False
+        not_modified = bool(getattr(self, "_update_check_not_modified", False))
+        self._update_check_not_modified = False
         self._last_update_check_at = now_beijing().strftime("%Y-%m-%d %H:%M:%S")
         self._last_update_error = ""
         self.settings.update_last_check = self._last_update_check_at
@@ -89,6 +117,18 @@ class UpdateActionsMixin:
         if self._update_check_etag:
             self.settings.update_etag = self._update_check_etag[:256]
         self._save_settings()
+        if not_modified and not isinstance(info, UpdateInfo):
+            # 304 只表示远端元数据未变，不能清掉此前已发现的更新。
+            update = self._update_available
+            self._sync_menu_checks()
+            if isinstance(update, UpdateInfo):
+                log.info("检查更新：远端元数据未变化（304），保留 v%s", update.version)
+                return
+            self._update_available = None
+            log.info("检查更新：当前已是最新版本 v%s", __version__)
+            if not self._update_check_silent:
+                self._show_info("检查更新", f"当前已是最新版本 v{__version__}。")
+            return
         self._update_available = info if isinstance(info, UpdateInfo) else None
         self._sync_menu_checks()
         update = self._update_available
@@ -135,11 +175,13 @@ class UpdateActionsMixin:
             return
         dialog = UpdateDialog(self.window, update, __version__, can_self_update())
         dialog.exec()
-        if dialog.choice == "install":
+        choice = dialog.choice
+        dialog.deleteLater()
+        if choice == "install":
             self._start_update_download(update)
-        elif dialog.choice == "open":
+        elif choice == "open":
             QDesktopServices.openUrl(QUrl(update.html_url))
-        elif dialog.choice == "skip":
+        elif choice == "skip":
             self.settings.update_skipped_version = update.version
             self._save_settings()
             self._sync_menu_checks()

@@ -57,6 +57,7 @@ from .global_markets import (
     list_markets,
     market_coverage_warnings,
     market_events,
+    market_order,
     market_statuses,
 )
 from .market_calendar_update import (
@@ -69,6 +70,7 @@ from .hotkeys import (
     GlobalHotkeyManager,
 )
 from .notify import show_windows_toast
+from .netcheck import is_valid_proxy_url
 from .settings_actions import SettingsActionsMixin
 from .dialogs import (
     AlertDialog,
@@ -353,9 +355,10 @@ class GoldPulseController(
         self._last_reference_ok_at = ""
         self._calendar_warned = False
         self._calendar_center_checking = False
+        self._calendar_center_pending_start = False
         self._suppress_calendar_notifications = False
         self._calendar_center_before: tuple[
-            tuple[str, str], dict[str, str]
+            tuple[str, str], dict[str, tuple[str, str, str]]
         ] | None = None
         self._global_calendar_warning_signature: tuple[str, ...] = ()
         self._global_calendar_warning_day: object | None = None
@@ -1026,8 +1029,10 @@ class GoldPulseController(
         product = self._reference_product()
         dialog = ReferenceParamsDialog(self.window, product)
         if int(dialog.exec()) != 1:
+            dialog.deleteLater()
             return
         values = dialog.values()
+        dialog.deleteLater()
         preset = REFERENCE_PRODUCTS.get(product.key, REFERENCE_PRODUCTS["generic"])
         if all(abs(float(values[k]) - float(getattr(preset, k))) < 1e-9 for k in ("spread", "bias", "band")):
             self.settings.reference_params.pop(product.key, None)
@@ -1091,6 +1096,11 @@ class GoldPulseController(
         self._sync_menu_checks()
         self._update_tray_tooltip()
         self._warn_calendar_if_needed()
+        self.settings.calendar_etag = ""
+        self.settings.calendar_last_error = ""
+        self.settings.calendar_failure_count = 0
+        self.settings.calendar_retry_at = 0.0
+        self._save_settings()
         log.info(
             "休市日历已导入 %s ~ %s source=%s",
             status["earliest"],
@@ -1120,6 +1130,11 @@ class GoldPulseController(
         self._sync_menu_checks()
         self._update_tray_tooltip()
         self._warn_calendar_if_needed()
+        self.settings.calendar_etag = ""
+        self.settings.calendar_last_error = ""
+        self.settings.calendar_failure_count = 0
+        self.settings.calendar_retry_at = 0.0
+        self._save_settings()
         log.info("已恢复内置休市日历 %s ~ %s", status["earliest"], status["latest"])
         return True, f"当前日历覆盖 {status['earliest']} 至 {status['latest']}。"
 
@@ -1129,7 +1144,7 @@ class GoldPulseController(
         error = status.get("error")
         latest = status.get("latest")
         days_left = (
-            (latest - datetime.now().date()).days if latest is not None else None
+            (latest - now_beijing().date()).days if latest is not None else None
         )
         near_expiry = (
             not expired
@@ -1168,6 +1183,9 @@ class GoldPulseController(
                 )
             except Exception:  # pragma: no cover
                 log.debug("托盘日历提示失败", exc_info=True)
+                self._toast_fallback("金脉 · 休市日历需更新", message)
+        else:
+            self._toast_fallback("金脉 · 休市日历需更新", message)
 
     def _warn_global_calendar_if_needed(self, *, force: bool = False) -> None:
         if not self.settings.market_status_enabled:
@@ -1230,6 +1248,10 @@ class GoldPulseController(
             and not self._alert_snoozed()
         )
 
+    def _sync_feed_pause_state(self) -> None:
+        should_pause = not self.window.isVisible() and not self._has_armed_alerts()
+        self.feed.set_paused(should_pause)
+
     def _alert_snoozed(self) -> bool:
         return time.time() < float(self.settings.alert_snooze_until or 0.0)
 
@@ -1249,8 +1271,10 @@ class GoldPulseController(
         source = self._alert_price_source()
         dialog = AlertDialog(self.window, self.settings, current, source)
         if int(dialog.exec()) != 1:
+            dialog.deleteLater()
             return
         values = dialog.values()
+        dialog.deleteLater()
         upper = values.get("upper")
         lower = values.get("lower")
         percent = values.get("percent")
@@ -1276,6 +1300,7 @@ class GoldPulseController(
         s.alert_lower_latched = False
         self._save_settings()
         self._apply_refresh_pacing(force=True)
+        self._sync_feed_pause_state()
         self._sync_menu_checks()
         log.info(
             "到价提醒设置 upper=%s lower=%s percent=%s baseline=%s current=%s",
@@ -1296,6 +1321,7 @@ class GoldPulseController(
         s.alert_lower_latched = False
         self._save_settings()
         self._apply_refresh_pacing(force=True)
+        self._sync_feed_pause_state()
         self._sync_menu_checks()
         log.info("已清除到价提醒目标")
 
@@ -1316,6 +1342,7 @@ class GoldPulseController(
         self._save_settings()
         self._apply_refresh_pacing(force=True)
         self._sync_menu_checks()
+        self._sync_feed_pause_state()
         if not self.settings.alert_paused:
             self.feed.refresh_now()
 
@@ -1653,8 +1680,10 @@ class GoldPulseController(
             self.window, self.settings, tray_available=self.tray is not None
         )
         if int(dialog.exec()) != 1:
+            dialog.deleteLater()
             return
         values = dialog.values()
+        dialog.deleteLater()
         old_top = bool(self.settings.always_on_top)
         old_autostart = bool(self.settings.autostart)
         old_offhours = bool(self.settings.offhours_reference)
@@ -1664,7 +1693,14 @@ class GoldPulseController(
         self.settings.minimal_alpha = float(values["minimal_alpha"])
         self.settings.refresh_seconds = int(values["refresh_seconds"])
         self.settings.auto_check_updates = bool(values["auto_check_updates"])
-        self.settings.proxy_url = str(values["proxy_url"]).strip()
+        proxy_url = str(values["proxy_url"]).strip()
+        if not is_valid_proxy_url(proxy_url):
+            self._notify(
+                "代理地址无效",
+                "请填写以 http:// 或 https:// 开头的有效主机地址，留空表示使用系统代理。",
+            )
+            return
+        self.settings.proxy_url = proxy_url
         self._apply_display_mode()
         self._apply_proxy_env()
         self._apply_refresh_pacing(force=True)
@@ -1730,8 +1766,13 @@ class GoldPulseController(
             is_checking=self._calendar_center_check_active,
         )
         if int(dialog.exec()) != 1:
+            dialog.deleteLater()
             return
         values = dialog.values()
+        restore_sge = bool(dialog.restore_sge_requested)
+        import_sge = bool(dialog.import_sge_requested)
+        check_requested = bool(dialog.check_requested)
+        dialog.deleteLater()
         enabled = bool(
             values.get("market_status_enabled", self.settings.market_status_enabled)
         )
@@ -1796,6 +1837,11 @@ class GoldPulseController(
         if self.settings.auto_update_calendar and not old_auto_update:
             self._calendar_next_check_at = 0.0
             self._market_calendar_next_check_at = 0.0
+            self.settings.calendar_retry_at = 0.0
+            self.settings.calendar_failure_count = 0
+            self.settings.market_calendar_retry_at = 0.0
+            self.settings.market_calendar_failure_count = 0
+            self._save_settings()
             QTimer.singleShot(100, self._auto_check_calendar)
             QTimer.singleShot(150, self._auto_check_market_calendars)
         log.info(
@@ -1805,11 +1851,11 @@ class GoldPulseController(
             self.settings.market_alerts_enabled,
             self.settings.auto_update_calendar,
         )
-        if dialog.restore_sge_requested:
+        if restore_sge:
             self._on_restore_calendar_triggered()
-        elif dialog.import_sge_requested:
+        elif import_sge:
             self._on_import_calendar_triggered()
-        if dialog.check_requested:
+        if check_requested:
             self._start_unified_calendar_check()
 
     def _fetch_remote_calendar_text(self, timeout: float = 8.0) -> str:
@@ -1821,6 +1867,7 @@ class GoldPulseController(
     def _on_market_detail_triggered(self) -> None:
         dialog = MarketDetailDialog(self.window)
         dialog.exec()
+        dialog.deleteLater()
 
     def _on_fetch_market_calendars_triggered(self) -> None:
         if getattr(self, "_market_calendar_checking", False):
@@ -1828,38 +1875,56 @@ class GoldPulseController(
             return
         self._start_market_calendar_check(silent=False)
 
-    def _calendar_center_snapshot(self) -> tuple[tuple[str, str], dict[str, str]]:
+    def _calendar_center_snapshot(
+        self,
+    ) -> tuple[tuple[str, str], dict[str, tuple[str, str, str]]]:
         status = calendar_status()
-        markets = {
-            str(info.get("id") or ""): str(info.get("updated_at") or "")
-            for info in list_markets()
-        }
+        markets: dict[str, tuple[str, str, str]] = {}
+        for info in list_markets():
+            try:
+                markets[str(info.get("id") or "")] = market_order(info)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("无法生成市场排序键: %s", exc)
+                markets[str(info.get("id") or "")] = ("", "", "")
         return (
-            (
-                str(status.get("updated_at") or ""),
-                str(status.get("latest") or ""),
-            ),
+            calendar_order(status.get("updated_at"), status.get("latest")),
             markets,
         )
 
     def _calendar_center_check_active(self) -> bool:
         return bool(
             getattr(self, "_calendar_center_checking", False)
-            or getattr(self, "_calendar_checking", False)
-            or getattr(self, "_market_calendar_checking", False)
+            or getattr(self, "_calendar_center_pending_start", False)
         )
 
     def _start_unified_calendar_check(self) -> None:
-        if (
-            getattr(self, "_calendar_center_checking", False)
-            or getattr(self, "_calendar_checking", False)
-            or getattr(self, "_market_calendar_checking", False)
-        ):
+        if self._calendar_center_check_active():
             self._show_info("正在检查", "日历更新检查正在进行，请稍候。")
             return
         self._calendar_center_before = self._calendar_center_snapshot()
-        self._calendar_center_checking = True
         self._suppress_calendar_notifications = True
+        if getattr(self, "_calendar_checking", False) or getattr(
+            self, "_market_calendar_checking", False
+        ):
+            # 已有单项后台检查时，等它结束后再启动完整检查，避免按钮“点了没反应”。
+            self._calendar_center_pending_start = True
+            QTimer.singleShot(250, self._poll_pending_unified_calendar_check)
+            return
+        self._calendar_center_checking = True
+        self._start_calendar_check(silent=False)
+        self._start_market_calendar_check(silent=False)
+        QTimer.singleShot(250, self._poll_calendar_center_check)
+
+    def _poll_pending_unified_calendar_check(self) -> None:
+        if not getattr(self, "_calendar_center_pending_start", False):
+            return
+        if getattr(self, "_calendar_checking", False) or getattr(
+            self, "_market_calendar_checking", False
+        ):
+            QTimer.singleShot(250, self._poll_pending_unified_calendar_check)
+            return
+        self._calendar_center_pending_start = False
+        self._calendar_center_checking = True
         self._start_calendar_check(silent=False)
         self._start_market_calendar_check(silent=False)
         QTimer.singleShot(250, self._poll_calendar_center_check)
@@ -1884,7 +1949,7 @@ class GoldPulseController(
             updated_markets = [
                 market_id
                 for market_id, updated in after[1].items()
-                if updated > before[1].get(market_id, "")
+                if updated > before[1].get(market_id, ("", "", ""))
             ]
         updates_sge = before is not None and after[0] > before[0]
         sge_error = str(self.settings.calendar_last_error or "").strip()
@@ -1921,6 +1986,7 @@ class GoldPulseController(
         self._save_settings()
         self._sync_menu_checks()
         self._apply_refresh_pacing(force=True)
+        self._sync_feed_pause_state()
 
     def _on_alert_snooze_1h(self) -> None:
         until = time.time() + 3600.0
@@ -2007,14 +2073,20 @@ class GoldPulseController(
         )
         dialog.copy_requested.connect(self._on_copy_diagnostics)
         dialog.exec()
+        dialog.deleteLater()
 
     def _on_copy_diagnostics(self) -> None:
         text = self._format_diagnostics()
         self._last_diagnostics = text
+        copied = True
         try:
             QGuiApplication.clipboard().setText(text)
-        except Exception:  # pragma: no cover
-            log.debug("剪贴板不可用", exc_info=True)
+        except Exception:  # noqa: BLE001
+            copied = False
+            log.warning("复制诊断信息到剪贴板失败", exc_info=True)
+        if not copied:
+            self._notify("复制失败", "无法写入系统剪贴板，请导出诊断包或手动选择文本。")
+            return
         log.info("诊断信息已复制")
         if not self.window.isVisible() and self.tray is not None:
             self.tray.showMessage(

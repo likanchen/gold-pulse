@@ -597,6 +597,22 @@ class PremiumTrackerTests(unittest.TestCase):
             only_warmup.add(value, self._ts(9, minute))
         self.assertAlmostEqual(only_warmup.median(now=now), 52.0)
 
+    def test_current_bucket_warmup_does_not_hide_mature_other_bucket(self):
+        tracker = PremiumTracker(window=10)
+        for minute, value in ((10, 2.0), (20, 3.0), (30, 4.0)):
+            tracker.add(value, self._ts(21, minute, day=22))
+        for minute, value in ((2, 50.0), (5, 52.0), (8, 54.0)):
+            tracker.add(value, self._ts(9, minute, day=23))
+        self.assertAlmostEqual(tracker.median(now=self._ts(9, 5, day=23)), 3.0)
+
+    def test_invalid_timestamps_are_rejected_without_raising(self):
+        tracker = PremiumTracker()
+        self.assertFalse(tracker.add(1.0, 1798517918948.0))
+        self.assertFalse(tracker.add(1.0, float("inf")))
+        self.assertIsNone(tracker.median())
+        restored = PremiumTracker([[1798517918948.0, 1.0]])
+        self.assertIsNone(restored.median())
+
     def test_stats_returns_robust_dispersion(self):
         now = self._ts(15, 0)
         tracker = PremiumTracker(window=10)

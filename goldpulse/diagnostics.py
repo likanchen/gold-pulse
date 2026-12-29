@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 _PROXY_CREDENTIAL_RE = re.compile(
-    r"((?:https?|socks5?)://)([^/\s:@]+):([^/\s@]*)@", re.IGNORECASE
+    r"((?:https?|socks5?)://)([^/\s:@]+)(?::[^/\s@]*)?@", re.IGNORECASE
 )
 
 

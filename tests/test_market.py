@@ -448,6 +448,32 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([p[2] for p in series["points"]], ["2026-12-21 20:00", "2026-12-21 20:01"])
         self.assertEqual(series["price"], 790.0)
 
+    def test_parse_sge_quotations_truncates_future_points_outside_sessions(self):
+        payload = make_sge_payload()
+        payload["now"] = "08:50"
+        payload["delaystr"] = "2026年12月22日 08:50:00"
+        series = parse_sge_quotations(payload)
+        self.assertEqual(
+            [point[2] for point in series["points"]],
+            [
+                "2026-12-21 20:00",
+                "2026-12-21 20:01",
+                "2026-12-21 23:59",
+                "2026-12-22 00:00",
+                "2026-12-22 02:30",
+            ],
+        )
+        payload["now"] = "02:31"
+        payload["delaystr"] = "2026年12月22日 02:31:00"
+        series = parse_sge_quotations(payload)
+        self.assertEqual(series["points"][-1][2], "2026-12-22 02:30")
+        self.assertNotIn(775.81, [point[1] for point in series["points"]])
+        payload["now"] = "15:40"
+        payload["delaystr"] = "2026年12月22日 15:40:00"
+        series = parse_sge_quotations(payload)
+        self.assertEqual(series["points"][-1][2], "2026-12-22 15:30")
+        self.assertEqual(series["price"], 775.81)
+
     def test_parse_sge_quotations_rejects_wrong_contract_or_empty(self):
         bad = make_sge_payload()
         bad["heyue"] = "Au(T+D)"

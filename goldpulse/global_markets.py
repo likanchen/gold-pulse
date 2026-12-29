@@ -70,6 +70,7 @@ class _Market:
     weekly_versions: tuple[tuple[date, dict[int, list[_SessionTemplate]]], ...] = ()
     auction_times: tuple[_AuctionTemplate, ...] = ()
     auction_weekdays: frozenset[int] = frozenset()
+    own_order: tuple[str, str, str] = ("", "", "")
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,12 @@ def _override_path(market_id: str) -> Path | None:
         return None
     candidate = _OVERRIDE_DIR / f"{market_id}.json"
     return candidate if candidate.is_file() else None
+
+
+def has_market_override(market_id: str) -> bool:
+    """Return whether a downloaded local override exists for this market."""
+
+    return _override_path(market_id) is not None
 
 
 def available_market_ids() -> list[str]:
@@ -330,6 +337,27 @@ def _utc_to_local(market: _Market, utc_dt: datetime) -> datetime:
     return utc_dt.replace(tzinfo=None) + timedelta(minutes=offset)
 
 
+def _merge_contiguous_windows(
+    windows: list[_SessionWindow],
+) -> list[_SessionWindow]:
+    ordered = sorted(windows, key=lambda item: (item.start_utc, item.end_utc))
+    merged: list[_SessionWindow] = []
+    for window in ordered:
+        if merged and window.start_utc <= merged[-1].end_utc:
+            previous = merged[-1]
+            if window.end_utc > previous.end_utc:
+                merged[-1] = _SessionWindow(
+                    session_id=previous.session_id,
+                    label=previous.label,
+                    start_utc=previous.start_utc,
+                    end_utc=window.end_utc,
+                    source_date=previous.source_date,
+                )
+            continue
+        merged.append(window)
+    return merged
+
+
 def _sge_dynamic_payload(raw: dict[str, Any]) -> dict[str, Any]:
     from . import trading_calendar as tc
 
@@ -359,9 +387,56 @@ def _sge_dynamic_payload(raw: dict[str, Any]) -> dict[str, Any]:
         coverage_end.isoformat(),
     ]
     payload["source"] = tc.CALENDAR_SOURCE
-    payload["updated_at"] = tc.CALENDAR_UPDATED
+    payload["updated_at"] = (
+        str(tc.CALENDAR_UPDATED or "").strip()
+        or tc.CALENDAR_LATEST.isoformat()
+    )
     payload["exceptions"] = exceptions
     return payload
+
+
+def _freshness_text(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text).isoformat()
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed.isoformat(timespec="seconds")
+    except ValueError:
+        return ""
+
+
+def _market_payload_order(raw: dict[str, Any]) -> tuple[str, str, str]:
+    coverage = raw.get("coverage")
+    coverage_end = ""
+    if isinstance(coverage, list) and len(coverage) == 2:
+        coverage_end = _freshness_text(coverage[1])
+    versions = raw.get("schedule_versions")
+    last_version = ""
+    if isinstance(versions, list) and versions:
+        last_item = versions[-1]
+        if isinstance(last_item, dict):
+            last_version = _freshness_text(last_item.get("effective_from"))
+    updated = _freshness_text(raw.get("updated_at"))
+    if not updated:
+        updated = coverage_end
+    return updated, coverage_end, last_version
+
+
+def market_order(info: dict[str, Any]) -> tuple[str, str, str]:
+    """Public freshness key for a market metadata mapping."""
+
+    return _market_payload_order(info)
+
+
+def market_file_order(market_id: str) -> tuple[str, str, str]:
+    """Freshness of the selected raw sge/market file, not dynamic display metadata."""
+
+    return _build_market(market_id).own_order
 
 
 def _build_market(market_id: str) -> _Market:
@@ -373,22 +448,41 @@ def _build_market(market_id: str) -> _Market:
         candidates.append(override)
     candidates.append(_calendar_dir() / f"{market_id}.json")
     last_error: Exception | None = None
+    parsed_candidates: list[tuple[tuple[str, str, str], _Market, Path]] = []
     for path in candidates:
         if not path.is_file():
             last_error = MarketCalendarError(f"未知市场日历：{market_id}")
             continue
         try:
             raw = _read_json_file(str(path))
+            own_order = _market_payload_order(raw)
             if raw.get("holiday_provider") == "sge_calendar":
                 raw = _sge_dynamic_payload(raw)
-            return _parse_market_payload(raw, market_id)
+            market = _parse_market_payload(raw, market_id)
+            market.own_order = own_order
+            parsed_candidates.append((own_order, market, path))
         except MarketCalendarError as exc:
             last_error = exc
             if path != candidates[-1]:
                 log.warning("本机市场日历覆盖无效，回退内置文件: %s", path)
-                continue
-            raise
-    raise last_error or MarketCalendarError(f"未知市场日历：{market_id}")
+            else:
+                log.warning("内置市场日历文件无效: %s", path)
+            continue
+    if not parsed_candidates:
+        raise last_error or MarketCalendarError(f"未知市场日历：{market_id}")
+    if len(parsed_candidates) > 1:
+        parsed_candidates.sort(key=lambda item: item[0], reverse=True)
+        winner_order, winner, winner_path = parsed_candidates[0]
+        if winner_path != candidates[-1]:
+            log.info("使用比内置文件更新的本机市场日历: %s", winner_path)
+        else:
+            for _order, _market, other_path in parsed_candidates[1:]:
+                if other_path != candidates[-1]:
+                    log.info(
+                        "忽略比内置文件更旧的本机市场日历: %s", other_path
+                    )
+        return winner
+    return parsed_candidates[0][1]
 
 
 def parse_market_calendar_text(
@@ -466,6 +560,9 @@ def _parse_market_payload(raw: dict[str, Any], market_id: str) -> _Market:
     country = _require_text(raw, "country", context)
     source = _require_text(raw, "source", context)
     updated_at = _require_text(raw, "updated_at", context)
+    updated_at = _freshness_text(updated_at)
+    if not updated_at:
+        raise MarketCalendarError(f"{context}: updated_at 必须为有效的 ISO 日期")
     timezone_payload = raw.get("timezone")
     if not isinstance(timezone_payload, dict):
         raise MarketCalendarError(f"{context}: 缺少 timezone 对象")
@@ -858,7 +955,7 @@ def _status_for(
             updated_at=market.updated_at,
         )
     windows: list[_SessionWindow] = []
-    for delta in (-1, 0):
+    for delta in (-1, 0, 1):
         windows.extend(_windows_for_date(market, local_date + timedelta(days=delta)))
     current = next(
         (
@@ -869,6 +966,15 @@ def _status_for(
         None,
     )
     if current is not None:
+        merged = _merge_contiguous_windows(windows)
+        cluster = next(
+            (
+                window
+                for window in merged
+                if window.start_utc <= when_utc < window.end_utc
+            ),
+            current,
+        )
         holiday_name = str(
             market.exceptions.get(current.source_date, {}).get("name", "")
         )
@@ -886,7 +992,7 @@ def _status_for(
             session_label=current.label,
             session_date=current.source_date,
             holiday_name=holiday_name,
-            next_change=current.end_utc,
+            next_change=cluster.end_utc,
             coverage_start=market.coverage_start,
             coverage_end=market.coverage_end,
             source=market.source,
@@ -986,33 +1092,35 @@ def market_events(
         return []
     first_date = _utc_to_local(market, start_utc).date() - timedelta(days=1)
     last_date = _utc_to_local(market, end_utc).date() + timedelta(days=1)
-    events: list[MarketEvent] = []
+    windows: list[_SessionWindow] = []
     current = first_date
     while current <= last_date:
-        for window in _windows_for_date(market, current):
-            if start_utc <= window.start_utc < end_utc:
-                events.append(
-                    MarketEvent(
-                        market_id=market.market_id,
-                        market_name=market.name,
-                        event_type="open",
-                        time_utc=window.start_utc,
-                        session_id=window.session_id,
-                        session_label=window.label,
-                    )
-                )
-            if start_utc <= window.end_utc < end_utc:
-                events.append(
-                    MarketEvent(
-                        market_id=market.market_id,
-                        market_name=market.name,
-                        event_type="close",
-                        time_utc=window.end_utc,
-                        session_id=window.session_id,
-                        session_label=window.label,
-                    )
-                )
+        windows.extend(_windows_for_date(market, current))
         current += timedelta(days=1)
+    events: list[MarketEvent] = []
+    for window in _merge_contiguous_windows(windows):
+        if start_utc <= window.start_utc < end_utc:
+            events.append(
+                MarketEvent(
+                    market_id=market.market_id,
+                    market_name=market.name,
+                    event_type="open",
+                    time_utc=window.start_utc,
+                    session_id=window.session_id,
+                    session_label=window.label,
+                )
+            )
+        if start_utc <= window.end_utc < end_utc:
+            events.append(
+                MarketEvent(
+                    market_id=market.market_id,
+                    market_name=market.name,
+                    event_type="close",
+                    time_utc=window.end_utc,
+                    session_id=window.session_id,
+                    session_label=window.label,
+                )
+            )
     events.sort(key=lambda event: (event.time_utc, event.market_id))
     return events
 

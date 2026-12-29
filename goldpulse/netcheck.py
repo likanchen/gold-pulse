@@ -8,13 +8,36 @@ import urllib.request
 PROXY_TEST_URL = "https://api.github.com/repos/likanchen/gold-pulse"
 
 
+def is_valid_proxy_url(proxy_url: str, *, max_length: int = 2048) -> bool:
+    """Return True for empty input or a syntactically usable HTTP(S) proxy URL."""
+
+    value = (proxy_url or "").strip()
+    if not value:
+        return True
+    if len(value) > max_length:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        _port = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+
+
+def _host_for_url(parsed: urllib.parse.SplitResult) -> str:
+    host = parsed.hostname or ""
+    if ":" in host:
+        return f"[{host}]"
+    return host
+
+
 def _mask_proxy(proxy_url: str) -> str:
     value = (proxy_url or "").strip()
     if not value:
         return "系统默认网络"
     try:
         parsed = urllib.parse.urlsplit(value)
-        host = parsed.hostname or ""
+        host = _host_for_url(parsed)
         port = f":{parsed.port}" if parsed.port else ""
         if parsed.username:
             return f"{parsed.scheme}://***@{host}{port}"
@@ -31,7 +54,7 @@ def strip_proxy_credentials(proxy_url: str) -> str:
         return ""
     try:
         parsed = urllib.parse.urlsplit(value)
-        host = parsed.hostname or ""
+        host = _host_for_url(parsed)
         port = f":{parsed.port}" if parsed.port else ""
         if not host:
             return ""

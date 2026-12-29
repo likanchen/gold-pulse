@@ -111,6 +111,31 @@ class GlobalMarketTests(unittest.TestCase):
             self.assertEqual(info["updated_at"], "2026-06-01")
         load_bundled_calendar()
 
+    def test_sge_market_survives_missing_updated_at_and_bundled_fallback(self):
+        payload = {
+            "schema": 1,
+            "source": "测试无 updated_at 日历",
+            "coverage": ["2026-01-01", "2027-12-31"],
+            "holidays": {"2026-06-01": "测试休市"},
+            "no_night_session": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "holidays.json"
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            reload_calendar(user_path=path)
+            info = market_info("sge")
+            self.assertTrue(info["updated_at"])
+            self.assertFalse(is_market_open("sge", local(2026, 6, 1, 10, 0, BEIJING)))
+        with patch(
+            "goldpulse.trading_calendar._bundled_path",
+            return_value=Path("Z:/definitely-missing-holidays.json"),
+        ):
+            load_bundled_calendar()
+            info = market_info("sge")
+            self.assertTrue(info["updated_at"])
+            self.assertEqual(len(list_markets()), 7)
+        load_bundled_calendar()
+
     def test_comex_hours_dst_break_holidays_and_early_closes(self):
         # 周三 10:00 北京时间 = 周二 21:00 CT，正常夜盘（EST）
         self.assertTrue(

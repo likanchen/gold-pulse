@@ -57,6 +57,7 @@ class HistoryActionsMixin:
             on_export_alerts=self._on_export_alert_history,
         )
         dialog.exec()
+        dialog.deleteLater()
 
     def _on_export_price_history(self) -> bool:
         default = self.store.home / f"GoldPulse-history-{time.strftime('%Y%m%d')}.csv"

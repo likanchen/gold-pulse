@@ -32,6 +32,19 @@ class HotkeyTests(unittest.TestCase):
             self.assertEqual(filter_obj.nativeEventFilter(b"other", 1234), (False, 0))
             from_address.assert_not_called()
 
+    def test_hotkey_filter_dispatches_system_dispatcher_message(self):
+        calls: list[str] = []
+        filter_obj = GlobalHotkeyFilter(
+            {HOTKEY_TOGGLE_WINDOW_ID: lambda: calls.append("h")}
+        )
+        fake_msg = SimpleNamespace(message=WM_HOTKEY, wParam=HOTKEY_TOGGLE_WINDOW_ID)
+        with patch(
+            "goldpulse.hotkeys.wintypes.MSG.from_address", return_value=fake_msg
+        ):
+            result = filter_obj.nativeEventFilter(b"windows_dispatcher_MSG", 1234)
+        self.assertEqual(result, (True, 0))
+        self.assertEqual(calls, ["h"])
+
     @unittest.skipUnless(sys.platform == "win32", "Windows RegisterHotKey only")
     def test_manager_registers_and_unregisters(self):
         user32 = MagicMock()

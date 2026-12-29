@@ -15,6 +15,7 @@ from typing import Any
 
 from . import DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE
 from .market import Snapshot
+from .netcheck import is_valid_proxy_url
 from .reference import REFERENCE_PRODUCTS, DEFAULT_REFERENCE_PRODUCT
 
 log = logging.getLogger(__name__)
@@ -292,7 +293,7 @@ class Settings:
         proxy = data.get("proxy_url")
         if isinstance(proxy, str):
             text = proxy.strip()
-            if text.lower().startswith(("http://", "https://")) and len(text) <= 2048:
+            if is_valid_proxy_url(text):
                 out.proxy_url = text
         return out
 

@@ -47,7 +47,10 @@ class GlobalHotkeyFilter(QAbstractNativeEventFilter):
 
     def nativeEventFilter(self, eventType, message):  # noqa: N802 - Qt override
         try:
-            if bytes(eventType) == b"windows_generic_MSG":
+            if bytes(eventType) in (
+                b"windows_generic_MSG",
+                b"windows_dispatcher_MSG",
+            ):
                 msg = wintypes.MSG.from_address(int(message))
                 if msg.message == WM_HOTKEY:
                     handler = self._handlers.get(int(msg.wParam))

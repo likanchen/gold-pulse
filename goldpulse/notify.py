@@ -48,7 +48,7 @@ def show_windows_toast(title: str, text: str) -> bool:
     env["GOLDPULSE_TOAST_BODY"] = str(text)[:500]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             [
                 "powershell.exe",
                 "-NoProfile",
@@ -65,7 +65,14 @@ def show_windows_toast(title: str, text: str) -> bool:
             close_fds=True,
             creationflags=creationflags,
         )
-        return True
+        try:
+            returncode = process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return False
+        if returncode != 0:
+            log.debug("Windows Toast PowerShell 退出码: %s", returncode)
+        return returncode == 0
     except Exception:  # noqa: BLE001 - 通知失败不能影响主流程
         log.debug("无法启动 Windows Toast", exc_info=True)
         return False

@@ -28,14 +28,16 @@ jobs:
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           if (-not $env:UPDATE_SIGNING_KEY) { throw 'Missing UPDATE_SIGNING_KEY repository secret' }
           $version = python tools/sync_version.py
-          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package v$version" }
+          if ("v$version" -ne $env:TAG_NAME) { throw "Tag $env:TAG_NAME does not match package v$version" }
           $keyPath = Join-Path $env:RUNNER_TEMP 'update-signing-key.pem'
           [IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY, (New-Object System.Text.UTF8Encoding($false)))
           try {
             python tools/sign_release.py "dist/GoldPulse-portable-v$version.zip" --key $keyPath
+            python tools/sign_release_manifest.py "dist/GoldPulse-portable-v$version.zip" --version $version --key $keyPath --out-dir dist
           } finally {
             Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
           }
@@ -44,6 +46,22 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_installer.ps1
+      - name: Add installer checksum to release manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python tools/sync_version.py
+          $installer = "dist/GoldPulse-Setup-v$version.exe"
+          if (-not (Test-Path -LiteralPath $installer)) { throw 'Installer was not built' }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          $line = "$hash  " + (Split-Path -Leaf $installer)
+          $sums = 'dist/SHA256SUMS.txt'
+          $lines = if (Test-Path -LiteralPath $sums) { @(Get-Content -LiteralPath $sums) } else { @() }
+          if ($lines -notcontains $line) {
+            $lines += $line
+            Set-Content -LiteralPath $sums -Value $lines -Encoding ASCII
+          }
+          Get-Content -LiteralPath $sums
       - name: Smoke test packaged updater end-to-end
         shell: pwsh
         run: |
@@ -65,11 +83,20 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           $version = python tools/sync_version.py
           $tag = "v$version"
+          if ($tag -ne $env:TAG_NAME) { throw "Tag $env:TAG_NAME does not match package $tag" }
           $zip = "dist/GoldPulse-portable-v$version.zip"
           $installer = "dist/GoldPulse-Setup-v$version.exe"
-          $files = @($zip, "$zip.sig", 'dist/SHA256SUMS.txt')
+          $files = @(
+            $zip,
+            "$zip.sig",
+            'dist/update_manifest.json',
+            'dist/update_manifest.json.sig',
+            'dist/SHA256SUMS.txt'
+          )
           if (Test-Path $installer) { $files += $installer }
-          gh release create $tag @files --target "${{ github.sha }}" --title "GoldPulse $tag" --generate-notes
+          gh release create $tag @files --target $env:TARGET_SHA --title "GoldPulse $tag" --generate-notes

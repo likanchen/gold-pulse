@@ -583,7 +583,9 @@ def parse_sge_quotations(
 
     anchor_dt = _parse_delay_datetime(payload.get("delaystr")) or _as_beijing(now)
     now_str = str(payload.get("now") or "").strip()
-    if not re.match(r"^\d{2}:\d{2}$", now_str):
+    if not re.match(r"^\d{2}:\d{2}$", now_str) or not (
+        0 <= int(now_str[:2]) <= 23 and 0 <= int(now_str[3:5]) <= 59
+    ):
         now_str = anchor_dt.strftime("%H:%M")
 
     # 只取 now 及之前的有效点；精确匹配失败时，按交易槽位不超过 now 截断。
@@ -591,15 +593,22 @@ def parse_sge_quotations(
     try:
         cutoff = times.index(now_str)
     except ValueError:
+        now_minutes = int(now_str[:2]) * 60 + int(now_str[3:5])
         now_slot = session_slot(f"{anchor_dt:%Y-%m-%d} {now_str}")
         if now_slot is not None:
-            valid_indices = []
-            for i, raw_time in enumerate(times):
-                slot = session_slot(f"{anchor_dt:%Y-%m-%d} {str(raw_time).strip()}")
-                if slot is not None and slot <= now_slot:
-                    valid_indices.append(i)
-            if valid_indices:
-                cutoff = max(valid_indices)
+            target_slot = now_slot
+        elif now_minutes < 9 * 60:
+            # 夜盘收盘后、日盘开盘前：只包含已结束的夜盘，不能带入未来日盘占位点。
+            target_slot = 390
+        else:
+            # 日盘收盘后：当日全部交易时段均已结束。
+            target_slot = LAST_SLOT
+        valid_indices = []
+        for i, raw_time in enumerate(times):
+            slot = session_slot(f"{anchor_dt:%Y-%m-%d} {str(raw_time).strip()}")
+            if slot is not None and slot <= target_slot:
+                valid_indices.append(i)
+        cutoff = max(valid_indices) if valid_indices else -1
 
     anchor_date = anchor_dt.date()
     now_hour, now_minute = int(now_str[:2]), int(now_str[3:5])
