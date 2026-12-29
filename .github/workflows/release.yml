@@ -56,9 +56,12 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
           $line = "$hash  " + (Split-Path -Leaf $installer)
           $sums = 'dist/SHA256SUMS.txt'
-          $lines = if (Test-Path -LiteralPath $sums) { @(Get-Content -LiteralPath $sums) } else { @() }
+          $lines = @()
+          if (Test-Path -LiteralPath $sums) {
+            $lines = @(Get-Content -LiteralPath $sums | Where-Object { $_ })
+          }
           if ($lines -notcontains $line) {
-            $lines += $line
+            $lines = @($lines) + $line
             Set-Content -LiteralPath $sums -Value $lines -Encoding ASCII
           }
           Get-Content -LiteralPath $sums
