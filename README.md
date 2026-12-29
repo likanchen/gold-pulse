@@ -37,7 +37,7 @@ GitHub：<https://github.com/likanchen/gold-pulse> · 发布页：<https://githu
 - **到价提醒**：右键菜单 →“到价提醒 → 设置到价提醒…”，可同时设置**上限、下限和百分比变动**；支持重复提醒（回落重新布防 / 百分比以触发价为新基准）、静音通知、暂停检查、**暂停提醒 1 小时 / 至明早 9:00 / 恢复提醒**、触发历史。触发时托盘通知，点击通知显示悬浮窗；未重复时触发一次自动清除；重启后保持。
 - **设置中心与设置管理**：右键菜单 →“设置中心…”集中调整显示模式、完整/精简背景不透明度（连续滑块）、刷新间隔、置顶、开机自启、休市参考、启动自动检查更新与 HTTP/HTTPS 代理（代理输入框旁可直接测试未保存地址）。市场显示、开闭市提醒、全部日历更新与手动导入已迁移到独立的“市场与日历…”窗口，避免参考设置菜单过长；“参考设置”只保留参考品种/参数、休市参考和长假估算。代理只影响本程序请求行情、日历与更新的 urllib 会话。“设置管理”支持导出/导入设置 JSON、恢复默认设置（保留窗口位置）和测试当前代理连接；“导出设置”会**移除代理 URL 中的用户名/密码**，导入前显示**变更预览**并自动把当前设置备份为 `settings-backup-*.json`；恢复默认同样先备份。
 - **数据说明与诊断**：菜单“数据说明…”显示当前数据源状态、上次成功时间、日历覆盖年份、参考参数来源、OTA 状态与全局热键状态；支持一键“复制诊断信息”、导出**脱敏诊断包**（ZIP 内含诊断、脱敏运行日志和说明，隐藏用户目录/配置目录与代理凭据），菜单有“打开配置/日志目录”。
-- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ ZIP 完整性与目录结构**校验；程序优先使用更新包内的 **`update_helper.exe`**（C#/.NET Framework，不再使用 PowerShell 脚本）等待旧进程退出、替换便携文件夹并启动新版本。**支持安装目录与 `%APPDATA%` 不在同一盘符**：辅助程序先尝试目录移动，跨卷失败时自动改为递归复制并校验可执行文件后再启动。新版本写入启动成功标记后删除旧目录；若 12 秒内未观察到 ready 标记但新进程仍存活，辅助程序会**保留 `GoldPulse.old-*` 备份**而不是立即删除，并在结果中记录警告，后续启动清理任务再处理旧备份。新版本提前退出则自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
+- **在线更新（OTA）**：默认启动后自动检查 GitHub Release，发现新版本时托盘提示；菜单“更新 → 检查更新…”可查看版本说明、下载并安装。下载包必须依次通过 **SHA-256 + RSA-3072 签名（`.zip.sig`）+ 已签名的 `update_manifest.json`（绑定版本、资源名与 SHA-256）+ ZIP 完整性与目录结构**校验；程序优先使用更新包内的 **`update_helper.exe`**（C#/.NET Framework，不再使用 PowerShell 脚本）等待旧进程退出、替换便携文件夹并启动新版本。**支持安装目录与 `%APPDATA%` 不在同一盘符**：辅助程序先尝试目录移动，跨卷失败时自动改为递归复制并校验可执行文件后再启动。新版本写入启动成功标记后删除旧目录；若 12 秒内未观察到 ready 标记但新进程仍存活，辅助程序会**保留 `GoldPulse.old-*` 备份**而不是立即删除，并在结果中记录警告，后续启动清理任务再处理旧备份。新版本提前退出则自动回滚。更新成功后下次启动托盘提示新版本，失败后下次启动显示失败原因与日志路径；可“跳过此版本”。自动检查支持 ETag 缓存与失败指数退避，避免撞 GitHub 匿名限流。开发模式只能打开下载页或手动解压。
 - **系统托盘**：托盘图标显示实时报价提示；左键显示/隐藏，双击显示，中键立即刷新；托盘菜单与悬浮窗右键菜单相同。
 - **其他**：开机自启开关、位置/设置记忆、上次行情缓存、断线自动重试、F5 / Ctrl+R 立即刷新、Ctrl+Q 退出。
 
@@ -47,8 +47,8 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 
 | 版本 | 路径 | 说明 |
 | --- | --- | --- |
-| 便携文件夹版（推荐） | `dist-portable-v1.15.1\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
-| 便携压缩包 | `dist\GoldPulse-portable-v1.15.1.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
+| 便携文件夹版（推荐） | `dist-portable-v1.16.0\GoldPulse\GoldPulse.exe` | 与同目录的 `_internal` 文件夹一起使用；启动快，不需要解压到临时目录 |
+| 便携压缩包 | `dist\GoldPulse-portable-v1.16.0.zip` | 解压后运行其中的 `GoldPulse\GoldPulse.exe`；方便复制到其他电脑 |
 
 首次启动默认停在主屏右上角（任务栏以上）。
 
@@ -138,7 +138,7 @@ Windows 10 / 11（64 位）可直接双击运行，不需要安装 Python。**�
 从 v1.9.0 起支持从 GitHub Release 检查并安装新版本；v1.10.0 起强制校验更新包数字签名，并在启动时反馈上次更新结果。
 
 1. **检查**：启动约 2.5 秒后（`auto_check_updates` 开启）静默访问 `https://api.github.com/repos/likanchen/gold-pulse/releases/latest`；使用 ETag 条件请求，未变化时返回 304 不重复下载发布信息；失败后按 5 分钟起指数退避（最长 1 小时），手动检查不受退避限制。发现更高版本时托盘提示并在“更新 → 检查更新…”中显示版本。手动检查会弹出更新说明，包含当前/最新版本、说明、包大小、发布页，以及“跳过此版本”（写入 `update_skipped_version`，自动检查不再提示该版本）。
-2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；校验值优先取 Release 资源 `digest`，缺失时回退同 Release 的 `SHA256SUMS.txt`；同 Release 还必须提供 `GoldPulse-portable-vX.Y.Z.zip.sig`（RSA-3072 PKCS#1 v1.5/SHA-256 签名的 base64 文本）。缺少校验值或签名文件即拒绝更新。下载有进度条/取消，上限 250 MB。
+2. **下载**：只接受 GitHub 的 HTTPS 地址，资源名必须匹配 `GoldPulse-portable-vX.Y.Z.zip`；校验值优先取 Release 资源 `digest`，缺失时回退同 Release 的 `SHA256SUMS.txt`；同 Release 还必须提供 `GoldPulse-portable-vX.Y.Z.zip.sig` 和 `update_manifest.json` / `update_manifest.json.sig`（RSA-3072 PKCS#1 v1.5/SHA-256 签名的 base64 文本），清单须匹配版本、更新包名与 SHA-256。缺少校验值或签名文件即拒绝更新。下载有进度条/取消，上限 250 MB。
 3. **校验**：下载包依次校验 SHA-256、**内置公钥验签**、下载完整性（Content-Length）、ZIP 结构与体积；顶层必须只有 `GoldPulse/`、包含 `GoldPulse.exe` 与 `_internal/`，拒绝路径穿越/非普通文件/危险文件；解压后再次确认可执行文件存在。
 4. **安装**：仅打包版且安装目录可写时提供。确认后程序退出，主程序只负责下载、验签并把随包的 **`update_helper.exe`** 复制到 `updates/` 后启动；辅助程序是独立 C#/.NET Framework exe（不再生成 PowerShell 脚本），以系统临时目录为工作目录，等待旧进程退出；移动/清理遇占用会重试（约 10 秒）。新版本启动后写入 `updates/update_ready.json`，辅助程序最多等待 12 秒确认标记且进程存活；随后删除旧目录。新版本提前退出则恢复旧目录并写入失败结果。`updates/pending_update.json` 记录升级来源/目标，`updates/update_result.json` 记录成功/失败原因。
 5. **结果反馈与自愈**：新版本启动消费 `pending_update.json`：目标版本等于当前版本时显示“更新完成”；不相等说明旧版本被恢复，显示失败提示（含原因与日志路径）。启动约 10 秒后清理 `stage-v*`、`.part`、除最新外的旧 ZIP、超大更新日志，以及超过 1 小时的 `GoldPulse.old-*` 备份。日志写入 `%APPDATA%\GoldPulse\updates\apply_update.log`，并尝试写入安装目录旁 `goldpulse-update.log`。
@@ -243,11 +243,12 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 脚本会同步版本元数据、创建 `.venv` 并按 `requirements-dev.txt` 锁定版本安装依赖、运行测试、构建并裁剪 Qt 模块、用 Windows 自带 .NET Framework `csc.exe` 编译 `update_helper.exe`、运行打包自检，然后产出：
 
-- `dist-portable-v1.15.1\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
-- `dist\GoldPulse-portable-v1.15.1.zip`（上述文件夹的压缩包）
-- `dist\SHA256SUMS.txt`（压缩包 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
-- `dist\GoldPulse-portable-v1.15.1.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
-- `dist\GoldPulse-Setup-v1.12.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
+- `dist-portable-v1.16.0\GoldPulse\`（文件夹便携版，入口 `GoldPulse.exe`）
+- `dist\GoldPulse-portable-v1.16.0.zip`（上述文件夹的压缩包）
+- `dist\SHA256SUMS.txt`（便携包与安装器 SHA-256，供 OTA 在 Release asset 缺少 digest 时校验）
+- `dist\GoldPulse-portable-v1.16.0.zip.sig`（RSA-3072 签名的 base64 文本；发布时必须随 ZIP 上传）
+- `dist\update_manifest.json` / `dist\update_manifest.json.sig`（绑定版本、更新包文件名与 SHA-256；应用自动更新时强制验签）
+- `dist\GoldPulse-Setup-v1.16.0.exe`（可选 Inno Setup 安装器，由 `tools\build_installer.ps1` 在安装 ISCC 后生成；CI 与 Release 工作流都会构建并静默安装/自检/卸载验证）
 
 开发或打包后可以运行 `GoldPulse.exe --self-test` 做一次不显示窗口、不联网的自检，确认界面、显示模式与透明度、`holidays.json`、OTA 菜单、内置 3072 位验签公钥和打包版 `update_helper.exe` 均正确加载；退出码 `0` 表示通过，设置环境变量 `GOLDPULSE_SELFTEST_LOG` 可指定报告文件。若因错误设置导致窗口不可见或点击穿透无法恢复，可在命令行运行 `GoldPulse.exe --reset-settings`：程序会先备份当前 `settings.json` 再恢复默认并正常启动。普通使用不需要这些参数。GitHub Actions（`.github/workflows/ci.yml`）在每个 push/PR 上跑 Ruff、Mypy、测试、打包，并构建安装器后执行静默安装/自检/卸载；打 `v*` tag 时 `release.yml` 自动构建、签名、验证安装器与**真实打包版 OTA 端到端更新**并创建 Release（需仓库 secret `UPDATE_SIGNING_KEY` 为签名私钥 PEM）。所有 Actions 均锁定到 commit SHA；另有每周 `security-audit.yml` 使用 `pip-audit` 检查锁定依赖；`.github/workflows/calendar-data.yml` 每周生成并签名新的日历数据到 `calendar-data` 分支，应用自动读取该分支。
 
@@ -331,6 +332,13 @@ gold-pulse/
 ```
 
 ## 更新记录
+
+### v1.16.0
+
+- **安全更新**：Release 新增 `update_manifest.json` 及其 RSA 签名，绑定版本号、更新包文件名与 SHA-256；应用端强制验证清单签名并校验三者一致，防止旧包改名重放。发布工作流同时修复标签名注入风险，将安装器 SHA-256 纳入发布清单。
+- **自动更新可靠性**：修复收到 304 后丢失已发现的新版本、自动更新失败退避只生效一次、手动检查仍携带 ETag、安装版 OTA 丢失卸载器、旧备份被提前清理等问题。
+- **日历与市场提醒**：修复 COMEX 节假日前夜夜盘状态和午夜/换日虚假开闭市提醒；修正 ETag 仅在校验应用成功后保存、本地覆盖缺失时强制重新下载、统一检查排队与同日期覆盖变化汇总、SGE 盘前/收盘后混入未来占位点。
+- **界面与设置**：市场状态条支持拖拽重排并修复缩放截断、读取失败恢复和工具提示；对话框关闭后释放；设置导入导出排除设备缓存；修复代理地址校验、剪贴板失败提示、隐藏窗口提醒轮询恢复，以及到期提醒的北京时间与无托盘通知。
 
 ### v1.15.1
 
