@@ -56,6 +56,10 @@
       "name": "Presidents' Day",
       "session_overrides": {"overnight": {"close": "13:30"}}
     },
+    "2026-04-02": {
+      "name": "Good Friday Eve",
+      "session_overrides": {"evening": {"closed": true}}
+    },
     "2026-04-03": {"name": "Good Friday", "closed": true},
     "2026-05-25": {
       "name": "Memorial Day",
@@ -89,6 +93,10 @@
       }
     },
     "2026-12-25": {"name": "Christmas Day", "closed": true},
+    "2026-12-31": {
+      "name": "New Year's Day Eve",
+      "session_overrides": {"evening": {"closed": true}}
+    },
     "2027-01-01": {"name": "New Year's Day", "closed": true},
     "2027-01-18": {
       "name": "Martin Luther King Jr. Day",
@@ -99,6 +107,10 @@
       "session_overrides": {"overnight": {"close": "13:30"}}
     },
     "2027-03-26": {"name": "Good Friday", "closed": true},
+    "2027-03-25": {
+      "name": "Good Friday Eve",
+      "session_overrides": {"evening": {"closed": true}}
+    },
     "2027-05-31": {
       "name": "Memorial Day",
       "session_overrides": {"overnight": {"close": "13:30"}}
@@ -123,6 +135,10 @@
       "name": "Day after Thanksgiving",
       "session_overrides": {"overnight": {"close": "13:45"}}
     },
-    "2027-12-24": {"name": "Christmas Day (observed)", "closed": true}
+    "2027-12-24": {"name": "Christmas Day (observed)", "closed": true},
+    "2027-12-23": {
+      "name": "Christmas Day (observed) Eve",
+      "session_overrides": {"evening": {"closed": true}}
+    }
   }
 }
